@@ -2,6 +2,8 @@
 
 [系统设计](design.md) · [评测方案](benchmark.md) · [开发路线图](roadmap.md)
 
+仅当 [M3](roadmap.md#m3-按需补充动态语音) 选择独立语音进程时使用本草案。E0 与 M2 不依赖该协议。首轮验证握手、合成、取消、终态与退出，心跳、资源轮询、休眠和平台补充保护按实测需要选用。
+
 适用范围为单机游戏客户端（C）和它直接启动的语音子进程（S）。每次启动建立一个新会话。v1 只启用 TTS，预留 ASR。下文的协议约定供双方实现时对照，时间和资源预算均待实测。
 
 ## 1. 管道与故障隔离
@@ -41,7 +43,7 @@
 
 ### TTS 音频
 
-子进程把模型输出连续转换为 **24,000 Hz、单声道、有符号 16 位小端 PCM**。重采样跨块保留状态，正常结束前送出尾部样本。量化前试用 −1 dBFS 峰值上限，盲听验证失真。游戏在统一格式上施加电台效果，再适配设备采样率。
+子进程把模型输出连续转换为 **24,000 Hz、单声道、有符号 16 位小端 PCM**。重采样跨块保留状态，正常结束前送出尾部样本。流式输出使用固定增益和连续限幅，量化前试用 −1 dBFS 峰值上限，避免逐块归一化引起响度波动。游戏在统一格式上施加电台效果，再适配设备采样率。
 
 每秒原始数据 48,000 字节。常规帧为 20–60 ms（960–2,880 字节），允许更短的尾帧。每帧为正偶数字节且最多 4,800 字节（100 ms）。分片大小不代表模型生成速度，也不规定播放器必须等待多久。
 
@@ -52,7 +54,7 @@
 | op | 方向与流 | 主要字段与行为 |
 | --- | --- | --- |
 | hello | C → S，0 | model_dir、model_id、cache_limit_mb、idle_timeout_sec、parent_pid |
-| ready | S → C，0 | backend、model_id、model_version、voice_ids、streaming、tts_sample_rate、warmup_ms、pid。采样率须为 24000 |
+| ready | S → C，0 | backend、model_id、model_version、voice_ids、config_id、streaming、tts_sample_rate、warmup_ms、pid。采样率须为 24000。config_id 标识实际加载的权重、量化与声线资源版本，供客户端核对动态缓存 |
 | tts.start | C → S，N | voice_id、lang（zh-CN 或 en-US）、text。可选 speed（默认 1）、style、timeout_ms（剩余预算） |
 | tts.cancel | C → S，N | reason 说明抢占、改令、场景切换或超时 |
 | tts.done | S → C，N | samples_total 为转换后样本总数。可附 ttfa_ms、total_ms、peak_mem_mb |
