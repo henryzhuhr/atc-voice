@@ -1,12 +1,12 @@
+import CryptoKit
 import Foundation
 import Metal
 import simd
-import CryptoKit
 
 // MARK: - MSL source (compiled at runtime; no build rule needed)
 
 enum RenderProbeShader {
-    static let source: String = """
+  static let source: String = """
     #include <metal_stdlib>
     using namespace metal;
 
@@ -150,361 +150,398 @@ enum RenderProbeShader {
     }
     """
 
-    static let sha256: String = {
-        let digest = SHA256.hash(data: Data(source.utf8))
-        return digest.map { String(format: "%02x", $0) }.joined()
-    }()
+  static let sha256: String = {
+    let digest = SHA256.hash(data: Data(source.utf8))
+    return digest.map { String(format: "%02x", $0) }.joined()
+  }()
 }
 
 // MARK: - Swift-side structs matching MSL layout
 
 struct FrameUniforms {
-    var viewProjection: simd_float4x4
-    var params: SIMD4<Float>
-    var extra: SIMD4<Float>
+  var viewProjection: simd_float4x4
+  var params: SIMD4<Float>
+  var extra: SIMD4<Float>
 }
 
 struct SimParams {
-    var params: SIMD4<Float>
-    var params2: SIMD4<Float>
+  var params: SIMD4<Float>
+  var params2: SIMD4<Float>
 }
 
 struct CubeInstance {
-    var positionScale: SIMD4<Float>
-    var colorPhase: SIMD4<Float>
+  var positionScale: SIMD4<Float>
+  var colorPhase: SIMD4<Float>
 }
 
 struct CubeVertex {
-    var position: SIMD4<Float>
-    var normal: SIMD4<Float>
+  var position: SIMD4<Float>
+  var normal: SIMD4<Float>
 }
 
 struct FrameTiming {
-    var gpuMs: Double
-    var gpuStartTime: Double
-    var gpuEndTime: Double
+  var gpuMs: Double
+  var gpuStartTime: Double
+  var gpuEndTime: Double
 }
 
 // MARK: - Renderer
 
 final class MetalScene {
-    let device: MTLDevice
-    let params: SceneParams
-    let queue: MTLCommandQueue
-    let colorTargets: [MTLTexture]
-    let depthTexture: MTLTexture
-    let instanceBuffer: MTLBuffer
-    let vertexBuffer: MTLBuffer
-    let skyPipeline: MTLRenderPipelineState
-    let geoPipeline: MTLRenderPipelineState
-    let skyDepthState: MTLDepthStencilState
-    let geoDepthState: MTLDepthStencilState
-    let computePipeline: MTLComputePipelineState
+  let device: MTLDevice
+  let params: SceneParams
+  let queue: MTLCommandQueue
+  let colorTargets: [MTLTexture]
+  let depthTexture: MTLTexture
+  let instanceBuffer: MTLBuffer
+  let vertexBuffer: MTLBuffer
+  let skyPipeline: MTLRenderPipelineState
+  let geoPipeline: MTLRenderPipelineState
+  let skyDepthState: MTLDepthStencilState
+  let geoDepthState: MTLDepthStencilState
+  let computePipeline: MTLComputePipelineState
 
-    let allocatedBeforeBytes: UInt64
-    let allocatedAfterAllocationBytes: UInt64
-    let processFootprintAfterAllocationBytes: UInt64
-    let recommendedMaxWorkingSetBytes: UInt64
-    let theoreticalColorTargetRingBytes: UInt64
+  let allocatedBeforeBytes: UInt64
+  let allocatedAfterAllocationBytes: UInt64
+  let processFootprintAfterAllocationBytes: UInt64
+  let recommendedMaxWorkingSetBytes: UInt64
+  let theoreticalColorTargetRingBytes: UInt64
 
-    let instanceThreadsPerThreadgroup = 64
-    let cubeVerticesPerInstance = 36
+  let instanceThreadsPerThreadgroup = 64
+  let cubeVerticesPerInstance = 36
 
-    init(params: SceneParams, device: MTLDevice? = nil) throws {
-        let validated = try params.validated()
-        self.params = validated
-        guard let metalDevice = device ?? MTLCreateSystemDefaultDevice() else {
-            throw RenderProbeError.metalUnavailable
-        }
-        self.device = metalDevice
-        let before = UInt64(metalDevice.currentAllocatedSize)
-        self.allocatedBeforeBytes = before
-        self.recommendedMaxWorkingSetBytes = UInt64(metalDevice.recommendedMaxWorkingSetSize)
-        self.theoreticalColorTargetRingBytes = UInt64(validated.resourcePoolTextures) * UInt64(validated.renderWidth) * UInt64(validated.renderHeight) * 8
+  init(params: SceneParams, device: MTLDevice? = nil) throws {
+    let validated = try params.validated()
+    self.params = validated
+    guard let metalDevice = device ?? MTLCreateSystemDefaultDevice() else {
+      throw RenderProbeError.metalUnavailable
+    }
+    self.device = metalDevice
+    let before = UInt64(metalDevice.currentAllocatedSize)
+    self.allocatedBeforeBytes = before
+    self.recommendedMaxWorkingSetBytes = UInt64(metalDevice.recommendedMaxWorkingSetSize)
+    self.theoreticalColorTargetRingBytes =
+      UInt64(validated.resourcePoolTextures) * UInt64(validated.renderWidth)
+      * UInt64(validated.renderHeight) * 8
 
-        guard let commandQueue = metalDevice.makeCommandQueue() else {
-            throw RenderProbeError.metalFailure("makeCommandQueue returned nil")
-        }
-        self.queue = commandQueue
+    guard let commandQueue = metalDevice.makeCommandQueue() else {
+      throw RenderProbeError.metalFailure("makeCommandQueue returned nil")
+    }
+    self.queue = commandQueue
 
-        // Runtime-compile MSL; no extra build rule and no dependency.
-        let library: MTLLibrary
-        do {
-            library = try metalDevice.makeLibrary(source: RenderProbeShader.source, options: nil)
-        } catch {
-            throw RenderProbeError.metalFailure("runtime MSL compilation failed: \(error.localizedDescription)")
-        }
-        guard let skyVertex = library.makeFunction(name: "skyVertex"),
-              let skyFragment = library.makeFunction(name: "skyFragment"),
-              let geoVertex = library.makeFunction(name: "geoVertex"),
-              let geoFragment = library.makeFunction(name: "geoFragment"),
-              let simulate = library.makeFunction(name: "simulateInstances") else {
-            throw RenderProbeError.metalFailure("runtime MSL library is missing an expected function")
-        }
-
-        func makeRenderPipeline(vertex: MTLFunction, fragment: MTLFunction, label: String) throws -> MTLRenderPipelineState {
-            let descriptor = MTLRenderPipelineDescriptor()
-            descriptor.label = label
-            descriptor.vertexFunction = vertex
-            descriptor.fragmentFunction = fragment
-            descriptor.rasterSampleCount = 1
-            descriptor.colorAttachments[0].pixelFormat = .rgba16Float
-            descriptor.colorAttachments[0].isBlendingEnabled = false
-            descriptor.depthAttachmentPixelFormat = .depth32Float
-            do {
-                return try metalDevice.makeRenderPipelineState(descriptor: descriptor)
-            } catch {
-                throw RenderProbeError.metalFailure("makeRenderPipelineState(\(label)) failed: \(error.localizedDescription)")
-            }
-        }
-        self.skyPipeline = try makeRenderPipeline(vertex: skyVertex, fragment: skyFragment, label: "sky")
-        self.geoPipeline = try makeRenderPipeline(vertex: geoVertex, fragment: geoFragment, label: "geometry")
-
-        do {
-            self.computePipeline = try metalDevice.makeComputePipelineState(function: simulate)
-        } catch {
-            throw RenderProbeError.metalFailure("makeComputePipelineState failed: \(error.localizedDescription)")
-        }
-
-        func makeDepthState(write: Bool, compare: MTLCompareFunction, label: String) throws -> MTLDepthStencilState {
-            let descriptor = MTLDepthStencilDescriptor()
-            descriptor.label = label
-            descriptor.isDepthWriteEnabled = write
-            descriptor.depthCompareFunction = compare
-            guard let state = metalDevice.makeDepthStencilState(descriptor: descriptor) else {
-                throw RenderProbeError.metalFailure("makeDepthStencilState(\(label)) returned nil")
-            }
-            return state
-        }
-        self.skyDepthState = try makeDepthState(write: false, compare: .always, label: "sky-no-depth")
-        self.geoDepthState = try makeDepthState(write: true, compare: .less, label: "geometry-depth")
-
-        // Large offscreen render-target ring (the bulk of the ~1-2 GiB resource footprint).
-        let colorDescriptor = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .rgba16Float,
-            width: validated.renderWidth,
-            height: validated.renderHeight,
-            mipmapped: false
-        )
-        colorDescriptor.usage = [.renderTarget]
-        colorDescriptor.storageMode = .private
-        var targets: [MTLTexture] = []
-        targets.reserveCapacity(validated.resourcePoolTextures)
-        for index in 0..<validated.resourcePoolTextures {
-            guard let texture = metalDevice.makeTexture(descriptor: colorDescriptor) else {
-                throw RenderProbeError.metalFailure("makeTexture(color target \(index)) returned nil")
-            }
-            texture.label = "color-ring-\(index)"
-            targets.append(texture)
-        }
-        self.colorTargets = targets
-
-        let depthDescriptor = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .depth32Float,
-            width: validated.renderWidth,
-            height: validated.renderHeight,
-            mipmapped: false
-        )
-        depthDescriptor.usage = [.renderTarget]
-        depthDescriptor.storageMode = .private
-        guard let depth = metalDevice.makeTexture(descriptor: depthDescriptor) else {
-            throw RenderProbeError.metalFailure("makeTexture(depth) returned nil")
-        }
-        depth.label = "depth"
-        self.depthTexture = depth
-
-        // Instanced cube vertex data (36 vertices: 6 faces x 2 triangles x 3).
-        var vertices: [CubeVertex] = []
-        vertices.reserveCapacity(36)
-        let s: Float = 0.5
-        let faces: [(normal: SIMD3<Float>, corners: [SIMD3<Float>])] = [
-            (SIMD3(1, 0, 0), [SIMD3(s, -s, -s), SIMD3(s, s, -s), SIMD3(s, s, s), SIMD3(s, -s, s)]),
-            (SIMD3(-1, 0, 0), [SIMD3(-s, -s, s), SIMD3(-s, s, s), SIMD3(-s, s, -s), SIMD3(-s, -s, -s)]),
-            (SIMD3(0, 1, 0), [SIMD3(-s, s, -s), SIMD3(-s, s, s), SIMD3(s, s, s), SIMD3(s, s, -s)]),
-            (SIMD3(0, -1, 0), [SIMD3(-s, -s, s), SIMD3(-s, -s, -s), SIMD3(s, -s, -s), SIMD3(s, -s, s)]),
-            (SIMD3(0, 0, 1), [SIMD3(s, -s, s), SIMD3(s, s, s), SIMD3(-s, s, s), SIMD3(-s, -s, s)]),
-            (SIMD3(0, 0, -1), [SIMD3(-s, -s, -s), SIMD3(-s, s, -s), SIMD3(s, s, -s), SIMD3(s, -s, -s)])
-        ]
-        for face in faces {
-            let c = face.corners
-            let order = [0, 1, 2, 0, 2, 3]
-            for cornerIndex in order {
-                vertices.append(CubeVertex(
-                    position: SIMD4<Float>(c[cornerIndex], 1.0),
-                    normal: SIMD4<Float>(face.normal, 0.0)
-                ))
-            }
-        }
-        guard vertices.count == cubeVerticesPerInstance else {
-            throw RenderProbeError.metalFailure("internal error: cube vertex count \(vertices.count)")
-        }
-        guard let vertexBuffer = metalDevice.makeBuffer(
-            bytes: vertices,
-            length: MemoryLayout<CubeVertex>.stride * vertices.count,
-            options: .storageModeShared
-        ) else {
-            throw RenderProbeError.metalFailure("makeBuffer(cube vertices) returned nil")
-        }
-        vertexBuffer.label = "cube-vertices"
-        self.vertexBuffer = vertexBuffer
-
-        let instanceCapacity = max(1, validated.instanceCount)
-        guard let instanceBuffer = metalDevice.makeBuffer(
-            length: MemoryLayout<CubeInstance>.stride * instanceCapacity,
-            options: .storageModePrivate
-        ) else {
-            throw RenderProbeError.metalFailure("makeBuffer(instance data) returned nil")
-        }
-        instanceBuffer.label = "cube-instances"
-        self.instanceBuffer = instanceBuffer
-
-        self.allocatedAfterAllocationBytes = UInt64(metalDevice.currentAllocatedSize)
-        self.processFootprintAfterAllocationBytes = ProcessMemory.snapshot().physicalFootprintBytes
+    // Runtime-compile MSL; no extra build rule and no dependency.
+    let library: MTLLibrary
+    do {
+      library = try metalDevice.makeLibrary(source: RenderProbeShader.source, options: nil)
+    } catch {
+      throw RenderProbeError.metalFailure(
+        "runtime MSL compilation failed: \(error.localizedDescription)")
+    }
+    guard let skyVertex = library.makeFunction(name: "skyVertex"),
+      let skyFragment = library.makeFunction(name: "skyFragment"),
+      let geoVertex = library.makeFunction(name: "geoVertex"),
+      let geoFragment = library.makeFunction(name: "geoFragment"),
+      let simulate = library.makeFunction(name: "simulateInstances")
+    else {
+      throw RenderProbeError.metalFailure("runtime MSL library is missing an expected function")
     }
 
-    var allocatedBytes: UInt64 { UInt64(device.currentAllocatedSize) }
+    func makeRenderPipeline(vertex: MTLFunction, fragment: MTLFunction, label: String) throws
+      -> MTLRenderPipelineState
+    {
+      let descriptor = MTLRenderPipelineDescriptor()
+      descriptor.label = label
+      descriptor.vertexFunction = vertex
+      descriptor.fragmentFunction = fragment
+      descriptor.rasterSampleCount = 1
+      descriptor.colorAttachments[0].pixelFormat = .rgba16Float
+      descriptor.colorAttachments[0].isBlendingEnabled = false
+      descriptor.depthAttachmentPixelFormat = .depth32Float
+      do {
+        return try metalDevice.makeRenderPipelineState(descriptor: descriptor)
+      } catch {
+        throw RenderProbeError.metalFailure(
+          "makeRenderPipelineState(\(label)) failed: \(error.localizedDescription)")
+      }
+    }
+    self.skyPipeline = try makeRenderPipeline(
+      vertex: skyVertex, fragment: skyFragment, label: "sky")
+    self.geoPipeline = try makeRenderPipeline(
+      vertex: geoVertex, fragment: geoFragment, label: "geometry")
 
-    var allocatedGiB: Double {
-        Double(allocatedAfterAllocationBytes) / 1_073_741_824.0
+    do {
+      self.computePipeline = try metalDevice.makeComputePipelineState(function: simulate)
+    } catch {
+      throw RenderProbeError.metalFailure(
+        "makeComputePipelineState failed: \(error.localizedDescription)")
     }
 
-    // MARK: Camera loop
+    func makeDepthState(write: Bool, compare: MTLCompareFunction, label: String) throws
+      -> MTLDepthStencilState
+    {
+      let descriptor = MTLDepthStencilDescriptor()
+      descriptor.label = label
+      descriptor.isDepthWriteEnabled = write
+      descriptor.depthCompareFunction = compare
+      guard let state = metalDevice.makeDepthStencilState(descriptor: descriptor) else {
+        throw RenderProbeError.metalFailure("makeDepthStencilState(\(label)) returned nil")
+      }
+      return state
+    }
+    self.skyDepthState = try makeDepthState(write: false, compare: .always, label: "sky-no-depth")
+    self.geoDepthState = try makeDepthState(write: true, compare: .less, label: "geometry-depth")
 
-    private func phase(forFrameIndex frameIndex: Int) -> Double {
-        let period = params.cameraLoopFrames
-        let wrapped = ((frameIndex % period) + period) % period
-        return 2.0 * Double.pi * Double(wrapped) / Double(period)
+    // Large offscreen render-target ring (the bulk of the ~1-2 GiB resource footprint).
+    let colorDescriptor = MTLTextureDescriptor.texture2DDescriptor(
+      pixelFormat: .rgba16Float,
+      width: validated.renderWidth,
+      height: validated.renderHeight,
+      mipmapped: false
+    )
+    colorDescriptor.usage = [.renderTarget]
+    colorDescriptor.storageMode = .private
+    var targets: [MTLTexture] = []
+    targets.reserveCapacity(validated.resourcePoolTextures)
+    for index in 0..<validated.resourcePoolTextures {
+      guard let texture = metalDevice.makeTexture(descriptor: colorDescriptor) else {
+        throw RenderProbeError.metalFailure("makeTexture(color target \(index)) returned nil")
+      }
+      texture.label = "color-ring-\(index)"
+      targets.append(texture)
+    }
+    self.colorTargets = targets
+
+    let depthDescriptor = MTLTextureDescriptor.texture2DDescriptor(
+      pixelFormat: .depth32Float,
+      width: validated.renderWidth,
+      height: validated.renderHeight,
+      mipmapped: false
+    )
+    depthDescriptor.usage = [.renderTarget]
+    depthDescriptor.storageMode = .private
+    guard let depth = metalDevice.makeTexture(descriptor: depthDescriptor) else {
+      throw RenderProbeError.metalFailure("makeTexture(depth) returned nil")
+    }
+    depth.label = "depth"
+    self.depthTexture = depth
+
+    // Instanced cube vertex data (36 vertices: 6 faces x 2 triangles x 3).
+    var vertices: [CubeVertex] = []
+    vertices.reserveCapacity(36)
+    let s: Float = 0.5
+    let faces: [(normal: SIMD3<Float>, corners: [SIMD3<Float>])] = [
+      (SIMD3(1, 0, 0), [SIMD3(s, -s, -s), SIMD3(s, s, -s), SIMD3(s, s, s), SIMD3(s, -s, s)]),
+      (SIMD3(-1, 0, 0), [SIMD3(-s, -s, s), SIMD3(-s, s, s), SIMD3(-s, s, -s), SIMD3(-s, -s, -s)]),
+      (SIMD3(0, 1, 0), [SIMD3(-s, s, -s), SIMD3(-s, s, s), SIMD3(s, s, s), SIMD3(s, s, -s)]),
+      (SIMD3(0, -1, 0), [SIMD3(-s, -s, s), SIMD3(-s, -s, -s), SIMD3(s, -s, -s), SIMD3(s, -s, s)]),
+      (SIMD3(0, 0, 1), [SIMD3(s, -s, s), SIMD3(s, s, s), SIMD3(-s, s, s), SIMD3(-s, -s, s)]),
+      (SIMD3(0, 0, -1), [SIMD3(-s, -s, -s), SIMD3(-s, s, -s), SIMD3(s, s, -s), SIMD3(s, -s, -s)]),
+    ]
+    for face in faces {
+      let c = face.corners
+      let order = [0, 1, 2, 0, 2, 3]
+      for cornerIndex in order {
+        vertices.append(
+          CubeVertex(
+            position: SIMD4<Float>(c[cornerIndex], 1.0),
+            normal: SIMD4<Float>(face.normal, 0.0)
+          ))
+      }
+    }
+    guard vertices.count == cubeVerticesPerInstance else {
+      throw RenderProbeError.metalFailure("internal error: cube vertex count \(vertices.count)")
+    }
+    guard
+      let vertexBuffer = metalDevice.makeBuffer(
+        bytes: vertices,
+        length: MemoryLayout<CubeVertex>.stride * vertices.count,
+        options: .storageModeShared
+      )
+    else {
+      throw RenderProbeError.metalFailure("makeBuffer(cube vertices) returned nil")
+    }
+    vertexBuffer.label = "cube-vertices"
+    self.vertexBuffer = vertexBuffer
+
+    let instanceCapacity = max(1, validated.instanceCount)
+    guard
+      let instanceBuffer = metalDevice.makeBuffer(
+        length: MemoryLayout<CubeInstance>.stride * instanceCapacity,
+        options: .storageModePrivate
+      )
+    else {
+      throw RenderProbeError.metalFailure("makeBuffer(instance data) returned nil")
+    }
+    instanceBuffer.label = "cube-instances"
+    self.instanceBuffer = instanceBuffer
+
+    self.allocatedAfterAllocationBytes = UInt64(metalDevice.currentAllocatedSize)
+    self.processFootprintAfterAllocationBytes = ProcessMemory.snapshot().physicalFootprintBytes
+  }
+
+  var allocatedBytes: UInt64 { UInt64(device.currentAllocatedSize) }
+
+  var allocatedGiB: Double {
+    Double(allocatedAfterAllocationBytes) / 1_073_741_824.0
+  }
+
+  // MARK: Camera loop
+
+  private func phase(forFrameIndex frameIndex: Int) -> Double {
+    let period = params.cameraLoopFrames
+    let wrapped = ((frameIndex % period) + period) % period
+    return 2.0 * Double.pi * Double(wrapped) / Double(period)
+  }
+
+  private static func perspective(fovYDegrees: Double, aspect: Float, near: Float, far: Float)
+    -> simd_float4x4
+  {
+    let fovY = Float(fovYDegrees * Double.pi / 180.0)
+    let ys = 1.0 / tan(fovY * 0.5)
+    let xs = ys / aspect
+    let zs = far / (near - far)
+    return simd_float4x4(
+      columns: (
+        SIMD4<Float>(xs, 0, 0, 0),
+        SIMD4<Float>(0, ys, 0, 0),
+        SIMD4<Float>(0, 0, zs, -1),
+        SIMD4<Float>(0, 0, zs * near, 0)
+      ))
+  }
+
+  private static func lookAt(eye: SIMD3<Float>, target: SIMD3<Float>, up: SIMD3<Float>)
+    -> simd_float4x4
+  {
+    let z = simd_normalize(eye - target)
+    let x = simd_normalize(simd_cross(up, z))
+    let y = simd_cross(z, x)
+    return simd_float4x4(
+      columns: (
+        SIMD4<Float>(x.x, y.x, z.x, 0),
+        SIMD4<Float>(x.y, y.y, z.y, 0),
+        SIMD4<Float>(x.z, y.z, z.z, 0),
+        SIMD4<Float>(-simd_dot(x, eye), -simd_dot(y, eye), -simd_dot(z, eye), 1)
+      ))
+  }
+
+  private func cameraMatrices(frameIndex: Int, phase: Double) -> (
+    viewProjection: simd_float4x4, phase: Float
+  ) {
+    let p = Float(phase)
+    let eye = SIMD3<Float>(
+      Float(params.cameraRadius * cos(phase)),
+      Float(params.cameraHeight + params.cameraHeightBob * sin(2.0 * phase + 0.6)),
+      Float(params.cameraRadius * sin(phase))
+    )
+    let target = SIMD3<Float>(
+      Float(params.cameraTargetX + params.cameraTargetBob * sin(3.0 * phase)),
+      Float(params.cameraTargetY + 0.5 * params.cameraTargetBob * sin(2.0 * phase + 1.1)),
+      Float(params.cameraTargetZ + params.cameraTargetBob * cos(2.0 * phase))
+    )
+    let aspect = Float(params.renderWidth) / Float(params.renderHeight)
+    let projection = MetalScene.perspective(
+      fovYDegrees: params.cameraFovDegrees, aspect: aspect, near: 0.1, far: 500.0)
+    let view = MetalScene.lookAt(eye: eye, target: target, up: SIMD3<Float>(0, 1, 0))
+    return (projection * view, p)
+  }
+
+  // MARK: Frame rendering
+
+  /// Encodes and submits one frame (compute + render in one command buffer),
+  /// waits for completion, and returns `gpuEndTime - gpuStartTime` in ms.
+  /// `shadeIterationsOverride` lets calibration vary the shader loop without
+  /// rebuilding the scene or reallocating resources.
+  @discardableResult
+  func renderFrame(frameIndex: Int, shadeIterationsOverride: Int? = nil) throws -> FrameTiming {
+    let phase = phase(forFrameIndex: frameIndex)
+    let (viewProjection, phaseFloat) = cameraMatrices(frameIndex: frameIndex, phase: phase)
+    let shadeIterations = shadeIterationsOverride ?? params.shadeIterations
+
+    var uniforms = FrameUniforms(
+      viewProjection: viewProjection,
+      params: SIMD4<Float>(
+        Float(shadeIterations), phaseFloat, Float(params.renderWidth), Float(params.renderHeight)),
+      extra: SIMD4<Float>(Float(params.seed), Float(params.instanceCount), Float(frameIndex), 0)
+    )
+    var sim = SimParams(
+      params: SIMD4<Float>(
+        Float(params.instanceCount), Float(params.instanceGridWidth), phaseFloat, Float(params.seed)
+      ),
+      params2: SIMD4<Float>(Float(params.computeIterations), 0, 0, 0)
+    )
+
+    guard let commandBuffer = queue.makeCommandBuffer() else {
+      throw RenderProbeError.metalFailure("makeCommandBuffer returned nil")
+    }
+    commandBuffer.label = "frame-\(frameIndex)"
+
+    if params.instanceCount > 0 {
+      guard let computeEncoder = commandBuffer.makeComputeCommandEncoder() else {
+        throw RenderProbeError.metalFailure("makeComputeCommandEncoder returned nil")
+      }
+      computeEncoder.label = "simulateInstances"
+      computeEncoder.setComputePipelineState(computePipeline)
+      computeEncoder.setBuffer(instanceBuffer, offset: 0, index: 0)
+      computeEncoder.setBytes(&sim, length: MemoryLayout<SimParams>.stride, index: 1)
+      let threadsPerGroup = MTLSize(width: instanceThreadsPerThreadgroup, height: 1, depth: 1)
+      let groups = MTLSize(
+        width: (params.instanceCount + instanceThreadsPerThreadgroup - 1)
+          / instanceThreadsPerThreadgroup, height: 1, depth: 1)
+      computeEncoder.dispatchThreadgroups(groups, threadsPerThreadgroup: threadsPerGroup)
+      computeEncoder.endEncoding()
     }
 
-    private static func perspective(fovYDegrees: Double, aspect: Float, near: Float, far: Float) -> simd_float4x4 {
-        let fovY = Float(fovYDegrees * Double.pi / 180.0)
-        let ys = 1.0 / tan(fovY * 0.5)
-        let xs = ys / aspect
-        let zs = far / (near - far)
-        return simd_float4x4(columns: (
-            SIMD4<Float>(xs, 0, 0, 0),
-            SIMD4<Float>(0, ys, 0, 0),
-            SIMD4<Float>(0, 0, zs, -1),
-            SIMD4<Float>(0, 0, zs * near, 0)
-        ))
+    let targetIndex = ((frameIndex % colorTargets.count) + colorTargets.count) % colorTargets.count
+    let renderPass = MTLRenderPassDescriptor()
+    renderPass.colorAttachments[0].texture = colorTargets[targetIndex]
+    renderPass.colorAttachments[0].loadAction = .clear
+    renderPass.colorAttachments[0].storeAction = .store
+    renderPass.colorAttachments[0].clearColor = MTLClearColorMake(0.012, 0.014, 0.022, 1.0)
+    renderPass.depthAttachment.texture = depthTexture
+    renderPass.depthAttachment.loadAction = .clear
+    renderPass.depthAttachment.storeAction = .dontCare
+    renderPass.depthAttachment.clearDepth = 1.0
+
+    guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPass) else {
+      throw RenderProbeError.metalFailure("makeRenderCommandEncoder returned nil")
     }
+    encoder.label = "render"
+    // Sky: full-screen procedural pass, no depth write.
+    encoder.setRenderPipelineState(skyPipeline)
+    encoder.setDepthStencilState(skyDepthState)
+    encoder.setFragmentBytes(&uniforms, length: MemoryLayout<FrameUniforms>.stride, index: 0)
+    encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
 
-    private static func lookAt(eye: SIMD3<Float>, target: SIMD3<Float>, up: SIMD3<Float>) -> simd_float4x4 {
-        let z = simd_normalize(eye - target)
-        let x = simd_normalize(simd_cross(up, z))
-        let y = simd_cross(z, x)
-        return simd_float4x4(columns: (
-            SIMD4<Float>(x.x, y.x, z.x, 0),
-            SIMD4<Float>(x.y, y.y, z.y, 0),
-            SIMD4<Float>(x.z, y.z, z.z, 0),
-            SIMD4<Float>(-simd_dot(x, eye), -simd_dot(y, eye), -simd_dot(z, eye), 1)
-        ))
+    // Geometry: instanced monoliths fed by the compute pass.
+    if params.instanceCount > 0 {
+      encoder.setRenderPipelineState(geoPipeline)
+      encoder.setDepthStencilState(geoDepthState)
+      encoder.setVertexBuffer(vertexBuffer, offset: 0, index: 0)
+      encoder.setVertexBuffer(instanceBuffer, offset: 0, index: 1)
+      encoder.setVertexBytes(&uniforms, length: MemoryLayout<FrameUniforms>.stride, index: 2)
+      encoder.setFragmentBytes(&uniforms, length: MemoryLayout<FrameUniforms>.stride, index: 0)
+      encoder.drawPrimitives(
+        type: .triangle, vertexStart: 0, vertexCount: cubeVerticesPerInstance,
+        instanceCount: params.instanceCount)
     }
+    encoder.endEncoding()
 
-    private func cameraMatrices(frameIndex: Int, phase: Double) -> (viewProjection: simd_float4x4, phase: Float) {
-        let p = Float(phase)
-        let eye = SIMD3<Float>(
-            Float(params.cameraRadius * cos(phase)),
-            Float(params.cameraHeight + params.cameraHeightBob * sin(2.0 * phase + 0.6)),
-            Float(params.cameraRadius * sin(phase))
-        )
-        let target = SIMD3<Float>(
-            Float(params.cameraTargetX + params.cameraTargetBob * sin(3.0 * phase)),
-            Float(params.cameraTargetY + 0.5 * params.cameraTargetBob * sin(2.0 * phase + 1.1)),
-            Float(params.cameraTargetZ + params.cameraTargetBob * cos(2.0 * phase))
-        )
-        let aspect = Float(params.renderWidth) / Float(params.renderHeight)
-        let projection = MetalScene.perspective(fovYDegrees: params.cameraFovDegrees, aspect: aspect, near: 0.1, far: 500.0)
-        let view = MetalScene.lookAt(eye: eye, target: target, up: SIMD3<Float>(0, 1, 0))
-        return (projection * view, p)
+    commandBuffer.commit()
+    commandBuffer.waitUntilCompleted()
+
+    guard commandBuffer.status == .completed else {
+      let detail =
+        commandBuffer.error?.localizedDescription ?? "status \(commandBuffer.status.rawValue)"
+      throw RenderProbeError.metalFailure("command buffer did not complete: \(detail)")
     }
-
-    // MARK: Frame rendering
-
-    /// Encodes and submits one frame (compute + render in one command buffer),
-    /// waits for completion, and returns `gpuEndTime - gpuStartTime` in ms.
-    /// `shadeIterationsOverride` lets calibration vary the shader loop without
-    /// rebuilding the scene or reallocating resources.
-    @discardableResult
-    func renderFrame(frameIndex: Int, shadeIterationsOverride: Int? = nil) throws -> FrameTiming {
-        let phase = phase(forFrameIndex: frameIndex)
-        let (viewProjection, phaseFloat) = cameraMatrices(frameIndex: frameIndex, phase: phase)
-        let shadeIterations = shadeIterationsOverride ?? params.shadeIterations
-
-        var uniforms = FrameUniforms(
-            viewProjection: viewProjection,
-            params: SIMD4<Float>(Float(shadeIterations), phaseFloat, Float(params.renderWidth), Float(params.renderHeight)),
-            extra: SIMD4<Float>(Float(params.seed), Float(params.instanceCount), Float(frameIndex), 0)
-        )
-        var sim = SimParams(
-            params: SIMD4<Float>(Float(params.instanceCount), Float(params.instanceGridWidth), phaseFloat, Float(params.seed)),
-            params2: SIMD4<Float>(Float(params.computeIterations), 0, 0, 0)
-        )
-
-        guard let commandBuffer = queue.makeCommandBuffer() else {
-            throw RenderProbeError.metalFailure("makeCommandBuffer returned nil")
-        }
-        commandBuffer.label = "frame-\(frameIndex)"
-
-        if params.instanceCount > 0 {
-            guard let computeEncoder = commandBuffer.makeComputeCommandEncoder() else {
-                throw RenderProbeError.metalFailure("makeComputeCommandEncoder returned nil")
-            }
-            computeEncoder.label = "simulateInstances"
-            computeEncoder.setComputePipelineState(computePipeline)
-            computeEncoder.setBuffer(instanceBuffer, offset: 0, index: 0)
-            computeEncoder.setBytes(&sim, length: MemoryLayout<SimParams>.stride, index: 1)
-            let threadsPerGroup = MTLSize(width: instanceThreadsPerThreadgroup, height: 1, depth: 1)
-            let groups = MTLSize(width: (params.instanceCount + instanceThreadsPerThreadgroup - 1) / instanceThreadsPerThreadgroup, height: 1, depth: 1)
-            computeEncoder.dispatchThreadgroups(groups, threadsPerThreadgroup: threadsPerGroup)
-            computeEncoder.endEncoding()
-        }
-
-        let targetIndex = ((frameIndex % colorTargets.count) + colorTargets.count) % colorTargets.count
-        let renderPass = MTLRenderPassDescriptor()
-        renderPass.colorAttachments[0].texture = colorTargets[targetIndex]
-        renderPass.colorAttachments[0].loadAction = .clear
-        renderPass.colorAttachments[0].storeAction = .store
-        renderPass.colorAttachments[0].clearColor = MTLClearColorMake(0.012, 0.014, 0.022, 1.0)
-        renderPass.depthAttachment.texture = depthTexture
-        renderPass.depthAttachment.loadAction = .clear
-        renderPass.depthAttachment.storeAction = .dontCare
-        renderPass.depthAttachment.clearDepth = 1.0
-
-        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPass) else {
-            throw RenderProbeError.metalFailure("makeRenderCommandEncoder returned nil")
-        }
-        encoder.label = "render"
-        // Sky: full-screen procedural pass, no depth write.
-        encoder.setRenderPipelineState(skyPipeline)
-        encoder.setDepthStencilState(skyDepthState)
-        encoder.setFragmentBytes(&uniforms, length: MemoryLayout<FrameUniforms>.stride, index: 0)
-        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-
-        // Geometry: instanced monoliths fed by the compute pass.
-        if params.instanceCount > 0 {
-            encoder.setRenderPipelineState(geoPipeline)
-            encoder.setDepthStencilState(geoDepthState)
-            encoder.setVertexBuffer(vertexBuffer, offset: 0, index: 0)
-            encoder.setVertexBuffer(instanceBuffer, offset: 0, index: 1)
-            encoder.setVertexBytes(&uniforms, length: MemoryLayout<FrameUniforms>.stride, index: 2)
-            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<FrameUniforms>.stride, index: 0)
-            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: cubeVerticesPerInstance, instanceCount: params.instanceCount)
-        }
-        encoder.endEncoding()
-
-        commandBuffer.commit()
-        commandBuffer.waitUntilCompleted()
-
-        guard commandBuffer.status == .completed else {
-            let detail = commandBuffer.error?.localizedDescription ?? "status \(commandBuffer.status.rawValue)"
-            throw RenderProbeError.metalFailure("command buffer did not complete: \(detail)")
-        }
-        let gpuStart = commandBuffer.gpuStartTime
-        let gpuEnd = commandBuffer.gpuEndTime
-        guard gpuEnd > 0, gpuEnd >= gpuStart, gpuStart > 0 else {
-            throw RenderProbeError.metalFailure("MTLCommandBuffer GPU timestamps are unavailable (gpuStartTime=\(gpuStart), gpuEndTime=\(gpuEnd))")
-        }
-        return FrameTiming(gpuMs: (gpuEnd - gpuStart) * 1000.0, gpuStartTime: gpuStart, gpuEndTime: gpuEnd)
+    let gpuStart = commandBuffer.gpuStartTime
+    let gpuEnd = commandBuffer.gpuEndTime
+    guard gpuEnd > 0, gpuEnd >= gpuStart, gpuStart > 0 else {
+      throw RenderProbeError.metalFailure(
+        "MTLCommandBuffer GPU timestamps are unavailable (gpuStartTime=\(gpuStart), gpuEndTime=\(gpuEnd))"
+      )
     }
+    return FrameTiming(
+      gpuMs: (gpuEnd - gpuStart) * 1000.0, gpuStartTime: gpuStart, gpuEndTime: gpuEnd)
+  }
 }

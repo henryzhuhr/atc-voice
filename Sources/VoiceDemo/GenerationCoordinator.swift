@@ -1,0 +1,420 @@
+import BackendMLX
+import Darwin
+import Foundation
+import MLX
+import MLXAudioCore
+import MLXAudioTTS
+import VoiceBench
+
+// MARK: - Helpers
+
+func detectLanguage(_ text: String, requested: String?) -> String {
+  if let requested {
+    let trimmed = requested.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed == "zh-CN" || trimmed == "en-US" {
+      return trimmed
+    }
+  }
+  for scalar in text.unicodeScalars {
+    let v = scalar.value
+    if (0x4E00...0x9FFF).contains(v) || (0x3400...0x4DBF).contains(v)
+      || (0x3000...0x303F).contains(v)
+    {
+      return "zh-CN"
+    }
+  }
+  return "en-US"
+}
+
+func extractMonoSamples(_ array: MaterializedArray) -> [Float] {
+  let f = array.asType(.float32)
+  if f.ndim == 1 {
+    return f.asArray(Float.self)
+  }
+  if f.ndim == 2 && f.dim(0) == 1 {
+    return f[0].asArray(Float.self)
+  }
+  return f.reshaped(-1).asArray(Float.self)
+}
+
+final class StreamState: @unchecked Sendable {
+  private let lock = NSLock()
+  private var _aborted = false
+  private var _firstChunkMs: Double? = nil
+  private var _totalSamples = 0
+  private var _chunkCount = 0
+
+  func markAborted() { lock.withLock { _aborted = true } }
+  var isAborted: Bool { lock.withLock { _aborted } }
+
+  func recordChunk(samples: Int, elapsedMs: Double) {
+    lock.withLock {
+      if _firstChunkMs == nil { _firstChunkMs = elapsedMs }
+      _totalSamples += samples
+      _chunkCount += 1
+    }
+  }
+
+  var snapshot: (firstChunkMs: Double?, totalSamples: Int, chunkCount: Int) {
+    lock.withLock { (_firstChunkMs, _totalSamples, _chunkCount) }
+  }
+}
+
+// MARK: - Multi-Model Coordinator
+
+enum LoadedModel: @unchecked Sendable {
+  case mlxFast(MLXSpeechBackend)
+  case generic(any SpeechGenerationModel, sampleRate: Int)
+  case kokoroONNX(KokoroONNXWorker)
+
+  var sampleRate: Int {
+    switch self {
+    case .mlxFast(let backend):
+      return Int(backend.metadata["sample_rate"] ?? "24000") ?? 24000
+    case .generic(_, let sr):
+      return sr
+    case .kokoroONNX(let worker):
+      return worker.sampleRate
+    }
+  }
+}
+
+actor GenerationCoordinator {
+  private let streamingInterval: Double
+  private var activeModelID: String = ""
+  private var activeModel: LoadedModel?
+  private var activeTask: Task<Void, Never>?
+  private var seq: UInt64 = 0
+
+  init(streamingInterval: Double) {
+    self.streamingInterval = streamingInterval
+  }
+
+  var currentModelID: String { activeModelID }
+  var currentSampleRate: Int { activeModel?.sampleRate ?? 24000 }
+
+  func loadModel(id: String, preferredVoice: String? = nil, warmup: Bool = false) async throws -> (
+    sampleRate: Int, loadMs: Double
+  ) {
+    guard let spec = findModel(id) else {
+      throw NSError(
+        domain: "VoiceDemo", code: 404,
+        userInfo: [NSLocalizedDescriptionKey: "Unknown model id: \(id)"])
+    }
+    if activeModelID == id, let loaded = activeModel {
+      return (loaded.sampleRate, 0)
+    }
+
+    // Cancel any in-flight generation before releasing the active model.
+    if let prev = activeTask {
+      prev.cancel()
+      await prev.value
+      activeTask = nil
+    }
+
+    activeModel = nil
+    activeModelID = ""
+    Memory.clearCache()
+
+    let t0 = DispatchTime.now().uptimeNanoseconds
+    let voice =
+      preferredVoice.flatMap { v in spec.voices.contains(where: { $0.id == v }) ? v : nil }
+      ?? spec.defaultVoice
+    log("loading model '\(spec.id)' (voice=\(voice))...")
+
+    let loaded: LoadedModel
+    switch spec.id {
+    case "kokoro-onnx":
+      let worker = try KokoroONNXWorker()
+      loaded = .kokoroONNX(worker)
+
+    case "qwen3-0.6b":
+      let backend = try await MLXBackendFactory.make([
+        "voice": voice,
+        "streaming_interval": String(streamingInterval),
+      ])
+      guard let mlx = backend as? MLXSpeechBackend else {
+        throw NSError(
+          domain: "VoiceDemo", code: 500,
+          userInfo: [NSLocalizedDescriptionKey: "Expected MLXSpeechBackend"])
+      }
+      loaded = .mlxFast(mlx)
+
+    case "qwen3-1.7b":
+      let repoOrPath = spec.isDownloaded ? (spec.localDir ?? spec.repo) : spec.repo
+      do {
+        let backend = try await MLXBackendFactory.make([
+          "model_path": repoOrPath,
+          "model_id": spec.repo,
+          "engine": "fast",
+          "voice": voice,
+          "streaming_interval": String(streamingInterval),
+        ])
+        guard let mlx = backend as? MLXSpeechBackend else {
+          throw NSError(
+            domain: "VoiceDemo", code: 500,
+            userInfo: [NSLocalizedDescriptionKey: "Expected MLXSpeechBackend"])
+        }
+        loaded = .mlxFast(mlx)
+      } catch {
+        log("FastQwen3 rejected qwen3-1.7b (\(error)); falling back to TTS.loadModel")
+        let m = try await TTS.loadModel(modelRepo: repoOrPath)
+        loaded = .generic(m, sampleRate: m.sampleRate)
+      }
+
+    default:
+      guard spec.isDownloaded, let localPath = spec.localDir else {
+        throw NSError(
+          domain: "VoiceDemo", code: 404,
+          userInfo: [
+            NSLocalizedDescriptionKey:
+              "模型 '\(spec.id)' 尚未下载到本地（\(spec.localDir ?? spec.repo)），禁止启动时临时联网下载。"
+          ])
+      }
+      let tp: TextProcessor? = (spec.id == "kokoro-82m") ? KokoroLexiconTextProcessor.shared : nil
+      let m = try await TTS.loadModel(modelRepo: localPath, textProcessor: tp)
+      loaded = .generic(m, sampleRate: m.sampleRate)
+    }
+
+    activeModel = loaded
+    activeModelID = spec.id
+    let loadMs = Double(DispatchTime.now().uptimeNanoseconds &- t0) / 1_000_000.0
+    log(String(format: "model '%@' ready (sr=%dHz) in %.0fms", spec.id, loaded.sampleRate, loadMs))
+
+    if warmup {
+      await performWarmup(loaded: loaded, spec: spec, voice: voice)
+    }
+    return (loaded.sampleRate, loadMs)
+  }
+
+  private func performWarmup(loaded: LoadedModel, spec: ModelSpec, voice: String) async {
+    log("warming up '\(spec.id)'...")
+    switch loaded {
+    case .mlxFast(let backend):
+      let req = Request(id: "warmup", lang: "zh-CN", text: "国航幺两三四，可以起飞。", seed: 42, stream: true)
+      try? await backend.generate(req, speakerOverride: voice, instructionOverride: nil) { _, _ in }
+    case .kokoroONNX, .generic:
+      break
+    }
+    log("warmup complete")
+  }
+
+  func run(
+    fd: Int32,
+    modelID: String?,
+    voice requestedVoice: String?,
+    style requestedStyle: String?,
+    text: String,
+    lang: String,
+    stream: Bool,
+    seed: UInt64
+  ) async {
+    // Preempt any previous in-flight generation cleanly.
+    if let prev = activeTask {
+      prev.cancel()
+      await prev.value
+      activeTask = nil
+    }
+
+    let targetID = (modelID?.isEmpty == false ? modelID! : activeModelID)
+    guard let spec = findModel(targetID) else {
+      sendJSON(fd: fd, status: "400 Bad Request", ["error": "unknown model: \(targetID)"])
+      return
+    }
+
+    if activeModelID != targetID || activeModel == nil {
+      do {
+        _ = try await loadModel(id: targetID, preferredVoice: requestedVoice, warmup: false)
+      } catch {
+        log("failed to switch to model '\(targetID)': \(error)")
+        sendJSON(
+          fd: fd, status: "500 Internal Server Error",
+          ["error": "failed to load model \(targetID): \(error)"])
+        return
+      }
+    }
+
+    guard let loaded = activeModel else {
+      sendJSON(fd: fd, status: "500 Internal Server Error", ["error": "no model loaded"])
+      return
+    }
+
+    let effectiveVoice =
+      requestedVoice.flatMap { v in
+        spec.voices.contains(where: { $0.id == v }) ? v : nil
+      } ?? spec.defaultVoice
+    let trimmedStyle = requestedStyle?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let effectiveStyle = (trimmedStyle?.isEmpty == false) ? trimmedStyle : nil
+    let sr = loaded.sampleRate
+
+    seq &+= 1
+    let reqID = "demo-\(seq)"
+    let state = StreamState()
+    let si = streamingInterval
+
+    let task = Task {
+      let header = [
+        "HTTP/1.1 200 OK",
+        "Content-Type: application/octet-stream",
+        "Transfer-Encoding: chunked",
+        "Cache-Control: no-store",
+        "X-Sample-Rate: \(sr)",
+        "X-Model: \(spec.id)",
+        "X-Lang: \(lang)",
+        "X-Voice: \(effectiveVoice)",
+        "X-Stream: \(stream ? "true" : "false")",
+        "Connection: close",
+        "",
+        "",
+      ].joined(separator: "\r\n")
+
+      guard writeData(fd: fd, Data(header.utf8)) else {
+        state.markAborted()
+        return
+      }
+
+      let start = DispatchTime.now().uptimeNanoseconds
+
+      do {
+        switch loaded {
+        case .mlxFast(let backend):
+          let req = Request(id: reqID, lang: lang, text: text, seed: seed, stream: stream)
+          try await backend.generate(
+            req,
+            speakerOverride: effectiveVoice,
+            instructionOverride: effectiveStyle
+          ) { samples, _ in
+            guard !state.isAborted, !samples.isEmpty else { return }
+            let ms = Double(DispatchTime.now().uptimeNanoseconds &- start) / 1_000_000.0
+            if !writeChunk(fd: fd, samples: samples) {
+              state.markAborted()
+              return
+            }
+            state.recordChunk(samples: samples.count, elapsedMs: ms)
+          }
+
+        case .kokoroONNX(let worker):
+          let samples = try worker.synthesize(text: text, voice: effectiveVoice)
+          if !samples.isEmpty && !state.isAborted {
+            let ms = Double(DispatchTime.now().uptimeNanoseconds &- start) / 1_000_000.0
+            if writeChunk(fd: fd, samples: samples) {
+              state.recordChunk(samples: samples.count, elapsedMs: ms)
+            } else {
+              state.markAborted()
+            }
+          }
+
+        case .generic(let model, _):
+          MLXRandom.seed(seed)
+          var genText = text
+          var genVoice: String? = effectiveVoice
+          var genLang: String? = nil
+          var params = model.defaultGenerationParameters
+          params.seed = seed
+          var effectiveSI = si
+
+          if let ming = model as? MingDenseModel {
+            genLang = (lang == "zh-CN") ? "zh" : "en"
+            var opts = ming.options
+            if effectiveVoice == "style_design" || effectiveStyle != nil {
+              let desc = effectiveStyle ?? "成熟沉稳的男性塔台管制员，语速干练清晰"
+              opts.instruction = MingText.instruction(style: desc)
+              opts.zeroSpeakerEmbedding = true
+              genVoice = nil
+            } else {
+              opts.instruction = nil
+              opts.zeroSpeakerEmbedding = false
+            }
+            ming.options = opts
+          } else if spec.id == "omnivoice" {
+            genVoice = effectiveStyle ?? (effectiveVoice == "auto" ? nil : effectiveVoice)
+          } else if spec.id == "fish-s2-pro" {
+            genVoice = nil
+            effectiveSI = 2.0
+            if let effectiveStyle {
+              genText = "\(effectiveStyle) \(text)"
+            } else if effectiveVoice != "default" {
+              genText = "\(effectiveVoice) \(text)"
+            }
+          } else if spec.id == "voxcpm2" {
+            genVoice = nil
+            params.maxTokens = 250
+          } else if spec.id == "chatterbox" {
+            genVoice = nil
+            genLang = (lang == "zh-CN") ? "zh" : "en"
+          } else if spec.id == "orpheus" {
+            genVoice = effectiveVoice
+            genLang = nil
+          }
+
+          if stream {
+            let audioStream = model.generateStream(
+              text: genText,
+              voice: genVoice,
+              refAudio: nil,
+              refText: nil,
+              language: genLang,
+              generationParameters: params,
+              streamingInterval: effectiveSI
+            )
+            for try await event in audioStream {
+              try Task.checkCancellation()
+              if state.isAborted { break }
+              if case .audio(let arr) = event {
+                let samples = extractMonoSamples(arr)
+                guard !samples.isEmpty else { continue }
+                let ms = Double(DispatchTime.now().uptimeNanoseconds &- start) / 1_000_000.0
+                if !writeChunk(fd: fd, samples: samples) {
+                  state.markAborted()
+                  break
+                }
+                state.recordChunk(samples: samples.count, elapsedMs: ms)
+              }
+            }
+          } else {
+            let arr = try await model.generate(
+              text: genText,
+              voice: genVoice,
+              refAudio: nil,
+              refText: nil,
+              language: genLang,
+              generationParameters: params
+            )
+            let samples = extractMonoSamples(arr)
+            if !samples.isEmpty && !state.isAborted {
+              let ms = Double(DispatchTime.now().uptimeNanoseconds &- start) / 1_000_000.0
+              if writeChunk(fd: fd, samples: samples) {
+                state.recordChunk(samples: samples.count, elapsedMs: ms)
+              } else {
+                state.markAborted()
+              }
+            }
+          }
+        }
+
+        if !state.isAborted {
+          _ = writeData(fd: fd, Data("0\r\n\r\n".utf8))
+        }
+        let snap = state.snapshot
+        let totalMs = Double(DispatchTime.now().uptimeNanoseconds &- start) / 1_000_000.0
+        let durS = Double(snap.totalSamples) / Double(sr)
+        log(
+          String(
+            format:
+              "%@ model=%@ voice=%@ lang=%@ stream=%@ chunks=%d dur=%.2fs ttfa=%.1fms total=%.1fms",
+            reqID, spec.id, effectiveVoice, lang, stream ? "true" : "false",
+            snap.chunkCount, durS, snap.firstChunkMs ?? -1, totalMs))
+      } catch is CancellationError {
+        log("\(reqID) cancelled")
+      } catch {
+        log("\(reqID) error: \(error)")
+      }
+    }
+
+    activeTask = task
+    await task.value
+    if activeTask == task {
+      activeTask = nil
+    }
+  }
+}

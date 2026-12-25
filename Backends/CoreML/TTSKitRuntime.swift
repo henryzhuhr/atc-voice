@@ -19,36 +19,36 @@ import TTSKit
 /// codec-0 sampling and multi-code-head sampling (and the in-graph Gumbel noise used by the
 /// fused multi-code decoder), so the seed covers every random draw in a request.
 final class RequestSeededTTSKit: TTSKit, @unchecked Sendable {
-    private let seedLock = NSLock()
-    private var requestSeed: UInt64?
+  private let seedLock = NSLock()
+  private var requestSeed: UInt64?
 
-    func setRequestSeed(_ seed: UInt64?) {
-        seedLock.lock()
-        requestSeed = seed
-        seedLock.unlock()
-    }
+  func setRequestSeed(_ seed: UInt64?) {
+    seedLock.lock()
+    requestSeed = seed
+    seedLock.unlock()
+  }
 
-    var currentRequestSeed: UInt64? {
-        seedLock.lock()
-        defer { seedLock.unlock() }
-        return requestSeed
-    }
+  var currentRequestSeed: UInt64? {
+    seedLock.lock()
+    defer { seedLock.unlock() }
+    return requestSeed
+  }
 
-    /// Mirrors `TTSKit.createTask(progress:)` exactly, except that the sampler is seeded
-    /// with the current request seed instead of `config.seed ^ taskCounter`.
-    override func createTask(progress: Progress? = nil) throws -> any SpeechGenerating {
-        guard let tokenizer else {
-            throw TTSError.tokenizerUnavailable(
-                "Tokenizer is not loaded. Call loadModels() before generating speech.")
-        }
-        let seed = currentRequestSeed
-        return try setupGenerateTask(
-            currentTimings: currentTimings,
-            progress: progress ?? Progress(),
-            tokenizer: tokenizer,
-            sampler: GreedyTokenSampler(seed: seed)
-        )
+  /// Mirrors `TTSKit.createTask(progress:)` exactly, except that the sampler is seeded
+  /// with the current request seed instead of `config.seed ^ taskCounter`.
+  override func createTask(progress: Progress? = nil) throws -> any SpeechGenerating {
+    guard let tokenizer else {
+      throw TTSError.tokenizerUnavailable(
+        "Tokenizer is not loaded. Call loadModels() before generating speech.")
     }
+    let seed = currentRequestSeed
+    return try setupGenerateTask(
+      currentTimings: currentTimings,
+      progress: progress ?? Progress(),
+      tokenizer: tokenizer,
+      sampler: GreedyTokenSampler(seed: seed)
+    )
+  }
 }
 
 // MARK: - Async mutex
@@ -57,51 +57,51 @@ final class RequestSeededTTSKit: TTSKit, @unchecked Sendable {
 /// the seed/prompt-cache state on `RequestSeededTTSKit` is mutated per request, so the
 /// backend explicitly serialises `generate` calls rather than relying on the caller.
 final class AsyncMutex: @unchecked Sendable {
-    private let lock = NSLock()
-    private var isLocked = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+  private let lock = NSLock()
+  private var isLocked = false
+  private var waiters: [CheckedContinuation<Void, Never>] = []
 
-    func withLock<T>(_ body: () async throws -> T) async throws -> T {
-        try await acquire()
-        do {
-            let result = try await body()
-            release()
-            return result
-        } catch {
-            release()
-            throw error
-        }
+  func withLock<T>(_ body: () async throws -> T) async throws -> T {
+    try await acquire()
+    do {
+      let result = try await body()
+      release()
+      return result
+    } catch {
+      release()
+      throw error
     }
+  }
 
-    private func acquire() async throws {
-        if Task.isCancelled { throw CancellationError() }
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            lock.lock()
-            if !isLocked {
-                isLocked = true
-                lock.unlock()
-                continuation.resume()
-            } else {
-                waiters.append(continuation)
-                lock.unlock()
-            }
-        }
-        // A cancelled waiter is resumed by `release()`; hand the lock back and report cancellation.
-        if Task.isCancelled {
-            release()
-            throw CancellationError()
-        }
+  private func acquire() async throws {
+    if Task.isCancelled { throw CancellationError() }
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      lock.lock()
+      if !isLocked {
+        isLocked = true
+        lock.unlock()
+        continuation.resume()
+      } else {
+        waiters.append(continuation)
+        lock.unlock()
+      }
     }
+    // A cancelled waiter is resumed by `release()`; hand the lock back and report cancellation.
+    if Task.isCancelled {
+      release()
+      throw CancellationError()
+    }
+  }
 
-    private func release() {
-        lock.lock()
-        if waiters.isEmpty {
-            isLocked = false
-            lock.unlock()
-        } else {
-            let next = waiters.removeFirst()
-            lock.unlock()
-            next.resume()
-        }
+  private func release() {
+    lock.lock()
+    if waiters.isEmpty {
+      isLocked = false
+      lock.unlock()
+    } else {
+      let next = waiters.removeFirst()
+      lock.unlock()
+      next.resume()
     }
+  }
 }
