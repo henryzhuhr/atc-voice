@@ -187,18 +187,33 @@ public final class MLXSpeechBackend: SpeechBackend, @unchecked Sendable {
 
     public func generate(_ request: Request,
                          emit: @escaping @Sendable ([Float], Int) -> Void) async throws {
+        try await generate(request, speakerOverride: nil, instructionOverride: nil, emit: emit)
+    }
+
+    public func generate(_ request: Request,
+                         speakerOverride: String?,
+                         instructionOverride: String?,
+                         emit: @escaping @Sendable ([Float], Int) -> Void) async throws {
         let start = DispatchTime.now().uptimeNanoseconds
         let language = try resolveLanguage(request.lang)
         guard !request.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw MLXBackendError.emptyText(id: request.id)
+        }
+        let effectiveSpeaker = nonEmpty(speakerOverride) ?? speakerName
+        let effectiveInstruction = nonEmpty(instructionOverride) ?? instructionText
+        let effectiveVoicePrompt: String
+        if let effectiveInstruction {
+            effectiveVoicePrompt = "\(effectiveSpeaker), \(effectiveInstruction)"
+        } else {
+            effectiveVoicePrompt = effectiveSpeaker
         }
         if let fastEngine {
             let result: (samples: Int, tokens: Int, firstChunkMs: Double?)
             do {
                 result = try fastEngine.generate(
                     text: request.text,
-                    speaker: speakerName,
-                    instruction: instructionText,
+                    speaker: effectiveSpeaker,
+                    instruction: effectiveInstruction,
                     language: language,
                     temperature: generation.temperature,
                     topK: generation.topK,
@@ -218,7 +233,7 @@ public final class MLXSpeechBackend: SpeechBackend, @unchecked Sendable {
                 throw MLXBackendError.emptyAudio(id: request.id, stream: request.stream)
             }
             mlxLog("id=\(request.id) engine=fast stream=\(request.stream) lang=\(request.lang)->\(language) "
-                + "seed=\(request.seed) voice=\(voicePrompt) tokens=\(result.tokens) samples=\(result.samples) "
+                + "seed=\(request.seed) voice=\(effectiveVoicePrompt) tokens=\(result.tokens) samples=\(result.samples) "
                 + "sampleRate=\(sampleRate) first_chunk_ms=\(String(format: "%.1f", result.firstChunkMs ?? -1)) "
                 + "duration_s=\(String(format: "%.3f", Double(result.samples) / Double(sampleRate))) "
                 + "generate_ms=\(String(format: "%.1f", elapsedMs(since: start))) "
@@ -229,10 +244,12 @@ public final class MLXSpeechBackend: SpeechBackend, @unchecked Sendable {
         let parameters = generation.makeParameters(seed: request.seed)
         if request.stream {
             try await generateStreaming(request, language: language,
-                                        parameters: parameters, emit: emit, start: start)
+                                        parameters: parameters, voiceOverride: effectiveVoicePrompt,
+                                        emit: emit, start: start)
         } else {
             try await generateWhole(request, language: language,
-                                    parameters: parameters, emit: emit, start: start)
+                                    parameters: parameters, voiceOverride: effectiveVoicePrompt,
+                                    emit: emit, start: start)
         }
     }
 
@@ -241,11 +258,13 @@ public final class MLXSpeechBackend: SpeechBackend, @unchecked Sendable {
     private func generateWhole(_ request: Request,
                                language: String,
                                parameters: GenerateParameters,
+                               voiceOverride: String? = nil,
                                emit: @escaping @Sendable ([Float], Int) -> Void,
                                start: UInt64) async throws {
         guard let model = upstreamModel else {
             throw MLXBackendError.missingComponent("upstream model is not loaded")
         }
+        let activeVoice = voiceOverride ?? voicePrompt
         // The pinned Qwen3TTS `sampleToken` ignores `GenerateParameters.seed` and draws
         // from MLX's implicit global PRNG; seed it immediately before each request.
         MLXRandom.seed(request.seed)
@@ -253,7 +272,7 @@ public final class MLXSpeechBackend: SpeechBackend, @unchecked Sendable {
         do {
             audio = try await model.generate(
                 text: request.text,
-                voice: voicePrompt,
+                voice: activeVoice,
                 refAudio: nil,
                 refText: nil,
                 language: language,
@@ -270,7 +289,7 @@ public final class MLXSpeechBackend: SpeechBackend, @unchecked Sendable {
         }
         emit(samples, sampleRate)
         mlxLog("id=\(request.id) engine=upstream stream=false lang=\(request.lang)->\(language) seed=\(request.seed) "
-            + "voice=\(voicePrompt) samples=\(samples.count) sampleRate=\(sampleRate) "
+            + "voice=\(activeVoice) samples=\(samples.count) sampleRate=\(sampleRate) "
             + "duration_s=\(String(format: "%.3f", Double(samples.count) / Double(sampleRate))) "
             + "generate_ms=\(String(format: "%.1f", elapsedMs(since: start))) "
             + "mlx_peak_memory_mb=\(String(format: "%.1f", Double(Memory.peakMemory) / 1_000_000.0))")
@@ -281,18 +300,20 @@ public final class MLXSpeechBackend: SpeechBackend, @unchecked Sendable {
     private func generateStreaming(_ request: Request,
                                    language: String,
                                    parameters: GenerateParameters,
+                                   voiceOverride: String? = nil,
                                    emit: @escaping @Sendable ([Float], Int) -> Void,
                                    start: UInt64) async throws {
         guard let model = upstreamModel else {
             throw MLXBackendError.missingComponent("upstream model is not loaded")
         }
+        let activeVoice = voiceOverride ?? voicePrompt
         try Task.checkCancellation()
         // Seed before the stream's producer task starts consuming the global MLX PRNG.
         // The benchmark runs one request at a time, so no other sampler can interleave.
         MLXRandom.seed(request.seed)
         let stream = model.generateStream(
             text: request.text,
-            voice: voicePrompt,
+            voice: activeVoice,
             refAudio: nil,
             refText: nil,
             language: language,

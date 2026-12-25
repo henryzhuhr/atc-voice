@@ -9,6 +9,7 @@ let package = Package(
         .executable(name: "voice-bench", targets: ["VoiceCLI"]),
         .executable(name: "voice-bench-coreml", targets: ["voice-bench-coreml"]),
         .executable(name: "voice-bench-mlx", targets: ["voice-bench-mlx"]),
+        .executable(name: "voice-demo", targets: ["VoiceDemo"]),
         .executable(name: "render-probe", targets: ["RenderProbe"])
     ],
     dependencies: [
@@ -33,6 +34,12 @@ let package = Package(
         ], path: "Backends/MLX"),
         .executableTarget(name: "voice-bench-mlx", dependencies: ["VoiceBench", "BackendMLX"],
                           path: "Backends/MLXCLI"),
+        .executableTarget(name: "VoiceDemo", dependencies: [
+            "VoiceBench",
+            "BackendMLX",
+            .product(name: "MLXAudioTTS", package: "mlx-audio-swift"),
+            .product(name: "MLXAudioCore", package: "mlx-audio-swift")
+        ], path: "Sources/VoiceDemo"),
         .executableTarget(name: "RenderProbe"),
         .testTarget(name: "VoiceBenchTests", dependencies: ["VoiceBench"])
     ]

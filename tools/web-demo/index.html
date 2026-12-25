@@ -1,0 +1,834 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ATC Voice · 多模型流式语音工作台</title>
+  <style>
+    :root {
+      --bg: #0b1016;
+      --panel: #121a24;
+      --panel-2: #182230;
+      --border: #253347;
+      --text: #e6eef8;
+      --muted: #8ea3bd;
+      --accent: #38bdf8;
+      --accent-2: #22c55e;
+      --danger: #f43f5e;
+      --amber: #f59e0b;
+      --radius: 14px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", sans-serif;
+      background: radial-gradient(circle at 20% 0%, #132133 0%, var(--bg) 55%);
+      color: var(--text);
+      display: flex;
+      justify-content: center;
+      padding: 24px 16px 40px;
+    }
+    .app {
+      width: 100%;
+      max-width: 880px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .title {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+    }
+    .title h1 { margin: 0; font-size: 22px; letter-spacing: 0.2px; }
+    .title span { font-size: 13px; color: var(--muted); }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--amber); }
+    .dot.ready { background: var(--accent-2); box-shadow: 0 0 8px rgba(34, 197, 94, 0.7); }
+    .dot.busy { background: var(--accent); box-shadow: 0 0 8px rgba(56, 189, 248, 0.8); }
+    .dot.error { background: var(--danger); }
+
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .selector-grid {
+      display: grid;
+      grid-template-columns: 1.25fr 1fr;
+      gap: 12px;
+    }
+    @media (max-width: 680px) {
+      .selector-grid { grid-template-columns: 1fr; }
+    }
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .field label {
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .badge {
+      font-size: 11px;
+      color: var(--accent);
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.25);
+      border-radius: 999px;
+      padding: 1px 8px;
+    }
+    select, input[type="text"] {
+      width: 100%;
+      background: #0d141d;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 9px 12px;
+      font-size: 14px;
+      outline: none;
+      transition: border-color 0.15s;
+    }
+    select:focus, input[type="text"]:focus, textarea:focus { border-color: var(--accent); }
+    textarea {
+      width: 100%;
+      min-height: 100px;
+      resize: vertical;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: #0d141d;
+      color: var(--text);
+      font-size: 16px;
+      line-height: 1.55;
+      padding: 12px 14px;
+      outline: none;
+      transition: border-color 0.15s;
+    }
+    .style-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    .hint {
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .tn-preview {
+      font-size: 12px;
+      color: #a7f3d0;
+      background: rgba(34, 197, 94, 0.08);
+      border: 1px solid rgba(34, 197, 94, 0.22);
+      border-radius: 8px;
+      padding: 6px 10px;
+      display: none;
+    }
+    .presets { display: flex; flex-wrap: wrap; gap: 8px; }
+    .chip {
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      color: var(--text);
+      border-radius: 999px;
+      padding: 6px 12px;
+      font-size: 12px;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .chip:hover { border-color: var(--accent); background: #1e2c3e; }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .options {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .options select { width: auto; padding: 6px 10px; font-size: 13px; }
+    label.toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      user-select: none;
+    }
+    .actions { display: flex; gap: 10px; align-items: center; }
+    button.primary, button.secondary, button.danger {
+      border: none;
+      border-radius: 10px;
+      padding: 10px 18px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: opacity 0.15s, transform 0.05s;
+    }
+    button:active { transform: translateY(1px); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.primary { background: var(--accent); color: #05111c; }
+    button.danger { background: rgba(244, 63, 94, 0.16); color: #fda4af; border: 1px solid rgba(244, 63, 94, 0.4); }
+    button.secondary { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); padding: 8px 14px; font-size: 13px; white-space: nowrap; }
+
+    .wave-wrap {
+      position: relative;
+      height: 112px;
+      border-radius: 10px;
+      background: #0a1017;
+      border: 1px solid var(--border);
+      overflow: hidden;
+    }
+    canvas { width: 100%; height: 100%; display: block; }
+    .wave-label { position: absolute; top: 8px; left: 12px; font-size: 11px; color: var(--muted); }
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 10px;
+    }
+    @media (max-width: 680px) {
+      .metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+    .metric {
+      background: #0d141d;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+    }
+    .metric .k { font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+    .metric .v { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .footer-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .msg { font-size: 13px; color: var(--muted); }
+    .msg.err { color: #fda4af; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <div class="title">
+        <h1>ATC Voice 多模型工作台</h1>
+        <span>本地 MLX Swift · 实时切换模型与声线</span>
+      </div>
+      <div class="status-pill">
+        <span class="dot" id="statusDot"></span>
+        <span id="statusText">正在连接本地服务…</span>
+      </div>
+    </header>
+
+    <div class="card">
+      <div class="selector-grid">
+        <div class="field">
+          <label for="modelSelect">
+            <span>模型</span>
+            <span class="badge" id="modelBadge">—</span>
+          </label>
+          <select id="modelSelect"></select>
+        </div>
+        <div class="field">
+          <label for="voiceSelect">
+            <span>声线</span>
+            <span id="voiceHint" style="font-size:11px;">切换声线免重载</span>
+          </label>
+          <select id="voiceSelect"></select>
+        </div>
+      </div>
+
+      <div class="field" id="styleField">
+        <label for="styleInput">
+          <span>风格 / 语气指令（可选，去播音腔）</span>
+        </label>
+        <div class="style-row">
+          <input type="text" id="styleInput" placeholder="例如：语速干练沉稳的民航塔台管制员，清晰果断" />
+          <button class="secondary" id="fillStyleBtn" type="button">填入空管语气</button>
+        </div>
+      </div>
+
+      <textarea id="textInput" placeholder="输入中文或英文，按 Enter 立即生成并朗读（Shift+Enter 换行）…">Air China 1234, Runway 09L, cleared for takeoff.</textarea>
+      <div class="tn-preview" id="tnPreview"></div>
+      <div class="hint">
+        <span>快捷空管预设：</span>
+        <span>Enter 发送 · Shift+Enter 换行</span>
+      </div>
+      <div class="presets">
+        <button class="chip" data-text="国航1234，跑道09L，可以起飞。">中文起飞 (含数字)</button>
+        <button class="chip" data-text="Air China 1234, Runway 09L, cleared for takeoff.">English Takeoff (09L)</button>
+        <button class="chip" data-text="国航1234，滑行至跑道27R外等待，联系塔台118.1。">中文滑行等待</button>
+        <button class="chip" data-text="川航8633，复飞爬升，保持高度1200米。">中文复飞指令</button>
+        <button class="chip" data-text="Speedbird 169, contact Tower 118.1.">English Frequency</button>
+      </div>
+
+      <div class="controls">
+        <div class="options">
+          <label>语言
+            <select id="langSelect">
+              <option value="auto">自动识别</option>
+              <option value="zh-CN">中文 (zh-CN)</option>
+              <option value="en-US">English (en-US)</option>
+            </select>
+          </label>
+          <label>模式
+            <select id="modeSelect">
+              <option value="stream">流式播放 (推荐)</option>
+              <option value="whole">整句生成</option>
+            </select>
+          </label>
+          <label class="toggle" title="把 09L / 1234 / 118.1 自动展开为标准空管读法，避免英文数字读成中文">
+            <input type="checkbox" id="tnToggle" checked />
+            <span>空管数字规范化</span>
+          </label>
+          <label class="toggle">
+            <input type="checkbox" id="vhfToggle" />
+            <span>VHF 电台滤波</span>
+          </label>
+        </div>
+        <div class="actions">
+          <button class="danger" id="stopBtn" disabled>停止</button>
+          <button class="primary" id="speakBtn">生成并朗读</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="wave-wrap">
+        <div class="wave-label" id="waveLabel">实时波形 · 24 kHz Mono</div>
+        <canvas id="waveCanvas"></canvas>
+      </div>
+      <div class="metrics">
+        <div class="metric"><div class="k">首块延迟 (TTFA)</div><div class="v" id="mTTFA">—</div></div>
+        <div class="metric"><div class="k">总耗时</div><div class="v" id="mTotal">—</div></div>
+        <div class="metric"><div class="k">音频时长</div><div class="v" id="mDur">—</div></div>
+        <div class="metric"><div class="k">RTF</div><div class="v" id="mRTF">—</div></div>
+        <div class="metric"><div class="k">流式块数</div><div class="v" id="mChunks">—</div></div>
+        <div class="metric"><div class="k">采样率 / 语言</div><div class="v" id="mLang">—</div></div>
+      </div>
+      <div class="footer-actions">
+        <div class="msg" id="msgText">就绪，等待输入文本。</div>
+        <div style="display:flex; gap:8px;">
+          <button class="secondary" id="replayBtn" disabled>重播</button>
+          <button class="secondary" id="downloadBtn" disabled>下载 WAV</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const modelSelect = document.getElementById('modelSelect');
+    const voiceSelect = document.getElementById('voiceSelect');
+    const modelBadge = document.getElementById('modelBadge');
+    const styleField = document.getElementById('styleField');
+    const styleInput = document.getElementById('styleInput');
+    const fillStyleBtn = document.getElementById('fillStyleBtn');
+    const textInput = document.getElementById('textInput');
+    const tnPreview = document.getElementById('tnPreview');
+    const tnToggle = document.getElementById('tnToggle');
+    const langSelect = document.getElementById('langSelect');
+    const modeSelect = document.getElementById('modeSelect');
+    const vhfToggle = document.getElementById('vhfToggle');
+    const speakBtn = document.getElementById('speakBtn');
+    const stopBtn = document.getElementById('stopBtn');
+    const replayBtn = document.getElementById('replayBtn');
+    const downloadBtn = document.getElementById('downloadBtn');
+    const statusDot = document.getElementById('statusDot');
+    const statusText = document.getElementById('statusText');
+    const msgText = document.getElementById('msgText');
+    const waveLabel = document.getElementById('waveLabel');
+    const canvas = document.getElementById('waveCanvas');
+    const ctx2d = canvas.getContext('2d');
+
+    const mTTFA = document.getElementById('mTTFA');
+    const mTotal = document.getElementById('mTotal');
+    const mDur = document.getElementById('mDur');
+    const mRTF = document.getElementById('mRTF');
+    const mChunks = document.getElementById('mChunks');
+    const mLang = document.getElementById('mLang');
+
+    let models = [];
+    let activeSampleRate = 24000;
+    let audioCtx = null;
+    let analyser = null;
+    let inputGain = null;
+    let activeSources = [];
+    let abortCtrl = null;
+    let nextPlayTime = 0;
+    let lastPCM = null;
+    let lastSampleRate = 24000;
+    let rafId = null;
+
+    function setStatus(kind, text) {
+      statusDot.className = 'dot ' + kind;
+      statusText.textContent = text;
+    }
+
+    function setMsg(text, isErr = false) {
+      msgText.textContent = text;
+      msgText.className = 'msg' + (isErr ? ' err' : '');
+    }
+
+    function currentModelSpec() {
+      return models.find(m => m.id === modelSelect.value) || null;
+    }
+
+    function detectLang(text) {
+      if (langSelect.value !== 'auto') return langSelect.value;
+      return /[\u4e00-\u9fff\u3400-\u4dbf]/.test(text) ? 'zh-CN' : 'en-US';
+    }
+
+    // Minimal ATC text normalization so bare digits like 09L / 1234 / 118.1 are never misread.
+    function normalizeATC(text, lang) {
+      if (!tnToggle.checked) return text;
+      if (lang === 'en-US') {
+        const dMap = { '0': 'Zero', '1': 'One', '2': 'Two', '3': 'Three', '4': 'Four', '5': 'Five', '6': 'Six', '7': 'Seven', '8': 'Eight', '9': 'Niner' };
+        const sMap = { L: 'Left', R: 'Right', C: 'Center' };
+        let out = text.replace(/\b(\d{2})([LRC])\b/g, (_, num, side) =>
+          num.split('').map(c => dMap[c]).join(' ') + ' ' + sMap[side]
+        );
+        out = out.replace(/(\d+)\.(\d+)/g, (_, a, b) =>
+          a.split('').map(c => dMap[c]).join(' ') + ' Decimal ' + b.split('').map(c => dMap[c]).join(' ')
+        );
+        out = out.replace(/\b\d+\b/g, (num) => num.split('').map(c => dMap[c]).join(' '));
+        return out;
+      } else {
+        const dMap = { '0': '洞', '1': '幺', '2': '两', '3': '三', '4': '四', '5': '五', '6': '六', '7': '拐', '8': '八', '9': '九' };
+        const sMap = { L: '左', R: '右', C: '中' };
+        let out = text.replace(/(\d{2})([LRC])/gi, (_, num, side) =>
+          num.split('').map(c => dMap[c]).join('') + sMap[side.toUpperCase()]
+        );
+        out = out.replace(/(\d+)\.(\d+)/g, (_, a, b) =>
+          a.split('').map(c => dMap[c]).join('') + '点' + b.split('').map(c => dMap[c]).join('')
+        );
+        out = out.replace(/\d+/g, (num) => num.split('').map(c => dMap[c]).join(''));
+        return out;
+      }
+    }
+
+    function updateTNPreview() {
+      const raw = textInput.value.trim();
+      const lang = detectLang(raw);
+      const norm = normalizeATC(raw, lang);
+      if (tnToggle.checked && raw && norm !== raw) {
+        tnPreview.style.display = 'block';
+        tnPreview.textContent = `实际送入模型 (${lang})：${norm}`;
+      } else {
+        tnPreview.style.display = 'none';
+      }
+    }
+
+    function populateVoices(spec, preferredVoice) {
+      voiceSelect.innerHTML = '';
+      if (!spec) return;
+      for (const v of spec.voices) {
+        const opt = document.createElement('option');
+        opt.value = v.id;
+        opt.textContent = v.label;
+        voiceSelect.appendChild(opt);
+      }
+      if (preferredVoice && spec.voices.some(v => v.id === preferredVoice)) {
+        voiceSelect.value = preferredVoice;
+      } else {
+        voiceSelect.value = spec.defaultVoice;
+      }
+      modelBadge.textContent = spec.badge;
+      styleField.style.display = spec.supportsStyle ? 'flex' : 'none';
+      styleInput.placeholder = spec.stylePlaceholder || '';
+      activeSampleRate = spec.sampleRate;
+      updateWaveLabel();
+    }
+
+    function fmtSR(sr) {
+      return (sr % 1000 === 0 ? (sr / 1000).toFixed(0) : (sr / 1000).toFixed(1)) + ' kHz';
+    }
+
+    function updateWaveLabel() {
+      waveLabel.textContent = `实时波形 · ${fmtSR(activeSampleRate)} Mono` + (vhfToggle.checked ? ' · VHF 电台滤波 ON' : '');
+    }
+
+    async function loadModelsCatalog() {
+      try {
+        const res = await fetch('/api/models', { cache: 'no-store' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        models = data.models || [];
+        modelSelect.innerHTML = '';
+        for (const m of models) {
+          const opt = document.createElement('option');
+          opt.value = m.id;
+          opt.textContent = m.name + (m.downloaded ? ' ✓' : ' (未下载)');
+          modelSelect.appendChild(opt);
+        }
+        if (data.activeModel && models.some(m => m.id === data.activeModel)) {
+          modelSelect.value = data.activeModel;
+        }
+        const spec = currentModelSpec();
+        populateVoices(spec, spec ? spec.defaultVoice : null);
+        setStatus('ready', `就绪 · ${spec ? spec.id : data.activeModel} · ${(data.sampleRate || 24000) / 1000} kHz`);
+      } catch (e) {
+        setStatus('error', '未连接到本地服务');
+      }
+    }
+
+    async function switchModel() {
+      const spec = currentModelSpec();
+      if (!spec) return;
+      stopAudio();
+      populateVoices(spec, null);
+      setStatus('busy', `正在加载 ${spec.id}…`);
+      setMsg(`正在切换模型到 ${spec.name}（首次加载约需几秒）…`);
+      speakBtn.disabled = true;
+      modelSelect.disabled = true;
+      try {
+        const res = await fetch('/api/model/load', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model: spec.id, voice: voiceSelect.value }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+        activeSampleRate = data.sampleRate || spec.sampleRate;
+        updateWaveLabel();
+        setStatus('ready', `就绪 · ${spec.id} · ${activeSampleRate / 1000} kHz`);
+        setMsg(`已切换到 ${spec.name}（加载耗时 ${Math.round(data.loadMs || 0)} ms）。`);
+      } catch (e) {
+        setStatus('error', '模型加载失败');
+        setMsg('模型切换失败：' + e.message, true);
+      } finally {
+        speakBtn.disabled = false;
+        modelSelect.disabled = false;
+      }
+    }
+
+    function makeSoftClipCurve(amount = 2.2) {
+      const n = 256;
+      const curve = new Float32Array(n);
+      for (let i = 0; i < n; i++) {
+        const x = (i * 2) / n - 1;
+        curve[i] = Math.tanh(x * amount) / Math.tanh(amount);
+      }
+      return curve;
+    }
+
+    function ensureAudioGraph() {
+      if (!audioCtx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        audioCtx = new AC();
+        analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 1024;
+        analyser.smoothingTimeConstant = 0.7;
+        analyser.connect(audioCtx.destination);
+      }
+      if (audioCtx.state === 'suspended') {
+        audioCtx.resume();
+      }
+      if (inputGain) {
+        try { inputGain.disconnect(); } catch {}
+      }
+      inputGain = audioCtx.createGain();
+      inputGain.gain.value = 1.0;
+
+      if (vhfToggle.checked) {
+        const hp = audioCtx.createBiquadFilter();
+        hp.type = 'highpass'; hp.frequency.value = 320;
+        const lp = audioCtx.createBiquadFilter();
+        lp.type = 'lowpass'; lp.frequency.value = 2900;
+        const shaper = audioCtx.createWaveShaper();
+        shaper.curve = makeSoftClipCurve(2.2);
+        inputGain.connect(hp); hp.connect(lp); lp.connect(shaper); shaper.connect(analyser);
+      } else {
+        inputGain.connect(analyser);
+      }
+      updateWaveLabel();
+      startVisualizer();
+    }
+
+    function stopAudio() {
+      if (abortCtrl) { abortCtrl.abort(); abortCtrl = null; }
+      for (const s of activeSources) {
+        try { s.stop(); } catch {}
+        try { s.disconnect(); } catch {}
+      }
+      activeSources = [];
+      nextPlayTime = 0;
+      stopBtn.disabled = true;
+      speakBtn.disabled = false;
+    }
+
+    function schedulePCM(float32Chunk, sampleRate) {
+      if (!audioCtx || !inputGain || float32Chunk.length === 0) return;
+      const buf = audioCtx.createBuffer(1, float32Chunk.length, sampleRate);
+      buf.copyToChannel(float32Chunk, 0);
+      const src = audioCtx.createBufferSource();
+      src.buffer = buf;
+      src.connect(inputGain);
+      const startTime = Math.max(audioCtx.currentTime + 0.015, nextPlayTime);
+      src.start(startTime);
+      nextPlayTime = startTime + buf.duration;
+      activeSources.push(src);
+      src.onended = () => {
+        const idx = activeSources.indexOf(src);
+        if (idx >= 0) activeSources.splice(idx, 1);
+      };
+    }
+
+    function mergeFloat32(chunks, totalLen) {
+      const out = new Float32Array(totalLen);
+      let off = 0;
+      for (const c of chunks) { out.set(c, off); off += c.length; }
+      return out;
+    }
+
+    function encodeWAV(samples, sampleRate) {
+      const buffer = new ArrayBuffer(44 + samples.length * 2);
+      const view = new DataView(buffer);
+      const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
+      writeStr(0, 'RIFF');
+      view.setUint32(4, 36 + samples.length * 2, true);
+      writeStr(8, 'WAVE');
+      writeStr(12, 'fmt ');
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true);
+      view.setUint16(22, 1, true);
+      view.setUint32(24, sampleRate, true);
+      view.setUint32(28, sampleRate * 2, true);
+      view.setUint16(32, 2, true);
+      view.setUint16(34, 16, true);
+      writeStr(36, 'data');
+      view.setUint32(40, samples.length * 2, true);
+      let off = 44;
+      for (let i = 0; i < samples.length; i++, off += 2) {
+        const s = Math.max(-1, Math.min(1, samples[i]));
+        view.setInt16(off, s < 0 ? s * 0x8000 : s * 0x7FFF, true);
+      }
+      return new Blob([view], { type: 'audio/wav' });
+    }
+
+    function resizeCanvas() {
+      const dpr = window.devicePixelRatio || 1;
+      const rect = canvas.getBoundingClientRect();
+      canvas.width = Math.max(1, Math.floor(rect.width * dpr));
+      canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+      ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    function startVisualizer() {
+      if (rafId) return;
+      const draw = () => {
+        rafId = requestAnimationFrame(draw);
+        const w = canvas.clientWidth;
+        const h = canvas.clientHeight;
+        ctx2d.clearRect(0, 0, w, h);
+        ctx2d.strokeStyle = 'rgba(56, 189, 248, 0.14)';
+        ctx2d.lineWidth = 1;
+        ctx2d.beginPath(); ctx2d.moveTo(0, h / 2); ctx2d.lineTo(w, h / 2); ctx2d.stroke();
+        if (!analyser) return;
+        const data = new Float32Array(analyser.fftSize);
+        analyser.getFloatTimeDomainData(data);
+        ctx2d.strokeStyle = vhfToggle.checked ? '#f59e0b' : '#38bdf8';
+        ctx2d.lineWidth = 2;
+        ctx2d.beginPath();
+        const slice = w / data.length;
+        for (let i = 0; i < data.length; i++) {
+          const x = i * slice;
+          const y = h / 2 + data[i] * (h * 0.42);
+          if (i === 0) ctx2d.moveTo(x, y); else ctx2d.lineTo(x, y);
+        }
+        ctx2d.stroke();
+      };
+      draw();
+    }
+
+    async function speak() {
+      const rawText = textInput.value.trim();
+      if (!rawText) { setMsg('请先输入文字。', true); return; }
+      stopAudio();
+      ensureAudioGraph();
+
+      const lang = detectLang(rawText);
+      const text = normalizeATC(rawText, lang);
+      const streamMode = modeSelect.value === 'stream';
+      const spec = currentModelSpec();
+      const modelID = modelSelect.value;
+      const voice = voiceSelect.value;
+      const style = (spec && spec.supportsStyle) ? styleInput.value.trim() : '';
+
+      abortCtrl = new AbortController();
+      speakBtn.disabled = true;
+      stopBtn.disabled = false;
+      replayBtn.disabled = true;
+      downloadBtn.disabled = true;
+      setStatus('busy', `${modelID} · ${voice} 生成中…`);
+      setMsg(streamMode ? '正在请求流式音频…' : '正在整句生成…');
+
+      mTTFA.textContent = '…';
+      mTotal.textContent = '…';
+      mDur.textContent = '…';
+      mRTF.textContent = '…';
+      mChunks.textContent = '0';
+      mLang.textContent = '…';
+
+      const t0 = performance.now();
+      let ttfa = null;
+      let chunkCount = 0;
+      let totalSamples = 0;
+      let sr = activeSampleRate;
+      const pcmChunks = [];
+      let remainder = new Uint8Array(0);
+
+      try {
+        const res = await fetch('/api/tts/stream', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text, model: modelID, voice, style, lang, stream: streamMode }),
+          signal: abortCtrl.signal,
+        });
+        if (!res.ok) {
+          const err = await res.text();
+          throw new Error(err || ('HTTP ' + res.status));
+        }
+        sr = parseInt(res.headers.get('X-Sample-Rate') || String(activeSampleRate), 10);
+        activeSampleRate = sr;
+        const resolvedLang = res.headers.get('X-Lang') || lang;
+        mLang.textContent = `${fmtSR(sr).replace(' Hz', '')} / ${resolvedLang}`;
+        updateWaveLabel();
+
+        const reader = res.body.getReader();
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          if (!value || value.byteLength === 0) continue;
+
+          const combined = new Uint8Array(remainder.length + value.length);
+          combined.set(remainder, 0);
+          combined.set(value, remainder.length);
+
+          const alignedBytes = combined.length - (combined.length % 4);
+          if (alignedBytes > 0) {
+            const floatBytes = combined.buffer.slice(0, alignedBytes);
+            const samples = new Float32Array(floatBytes);
+            if (ttfa === null) {
+              ttfa = performance.now() - t0;
+              mTTFA.textContent = ttfa.toFixed(0) + ' ms';
+              setMsg(streamMode ? '正在流式朗读…' : '已收到音频，开始播放…');
+            }
+            chunkCount += 1;
+            totalSamples += samples.length;
+            pcmChunks.push(samples);
+            schedulePCM(samples, sr);
+            mChunks.textContent = String(chunkCount);
+            mDur.textContent = (totalSamples / sr).toFixed(2) + ' s';
+          }
+          remainder = combined.slice(alignedBytes);
+        }
+
+        const totalMs = performance.now() - t0;
+        const durS = totalSamples / sr;
+        mTotal.textContent = totalMs.toFixed(0) + ' ms';
+        mDur.textContent = durS.toFixed(2) + ' s';
+        mRTF.textContent = durS > 0 ? (totalMs / 1000 / durS).toFixed(3) : '—';
+
+        if (totalSamples > 0) {
+          lastPCM = mergeFloat32(pcmChunks, totalSamples);
+          lastSampleRate = sr;
+          replayBtn.disabled = false;
+          downloadBtn.disabled = false;
+          setMsg(`完成：${modelID} / ${voice}，${chunkCount} 块，${durS.toFixed(2)} 秒。`);
+        } else {
+          setMsg('未收到音频数据。', true);
+        }
+        setStatus('ready', `就绪 · ${modelID} · ${sr / 1000} kHz`);
+      } catch (e) {
+        if (e.name === 'AbortError') {
+          setMsg('已停止。');
+        } else {
+          setMsg('生成失败：' + e.message, true);
+          setStatus('error', '生成失败');
+        }
+      } finally {
+        abortCtrl = null;
+        speakBtn.disabled = false;
+        stopBtn.disabled = false;
+      }
+    }
+
+    modelSelect.addEventListener('change', switchModel);
+    fillStyleBtn.addEventListener('click', () => {
+      const spec = currentModelSpec();
+      styleInput.value = (spec && spec.stylePlaceholder) ? spec.stylePlaceholder : '语速干练沉稳的民航塔台管制员，清晰果断';
+    });
+    speakBtn.addEventListener('click', speak);
+    stopBtn.addEventListener('click', () => { stopAudio(); setMsg('已停止播放。'); });
+    replayBtn.addEventListener('click', () => {
+      if (!lastPCM) return;
+      stopAudio(); ensureAudioGraph(); schedulePCM(lastPCM, lastSampleRate);
+      stopBtn.disabled = false; setMsg('正在重播最近生成的音频…');
+    });
+    downloadBtn.addEventListener('click', () => {
+      if (!lastPCM) return;
+      const blob = encodeWAV(lastPCM, lastSampleRate);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `atc-${modelSelect.value}-${voiceSelect.value}.wav`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
+    vhfToggle.addEventListener('change', () => { if (audioCtx) ensureAudioGraph(); updateWaveLabel(); });
+    tnToggle.addEventListener('change', updateTNPreview);
+    langSelect.addEventListener('change', updateTNPreview);
+    textInput.addEventListener('input', updateTNPreview);
+    textInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); speak(); }
+    });
+    document.querySelectorAll('.chip').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        textInput.value = btn.dataset.text || '';
+        updateTNPreview();
+        textInput.focus();
+      });
+    });
+
+    window.addEventListener('resize', resizeCanvas);
+    resizeCanvas();
+    startVisualizer();
+    updateTNPreview();
+    loadModelsCatalog();
+  </script>
+</body>
+</html>
