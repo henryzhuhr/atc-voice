@@ -1,0 +1,2922 @@
+{
+  "version": "answers-v1",
+  "title": "双语空管语料听写字段答案",
+  "status": "draft-pending-review",
+  "frozen": false,
+  "pending": true,
+  "notice": "待审校初稿，未冻结人工结论。仅从 docs/corpus.md 的固定语料原文与说明推导；未使用任何 TTS 输出或模型推理结果反推，不把推断写成事实。",
+  "prepared_on": "2026-12-25",
+  "corpus": {
+    "version": "corpus-v1",
+    "file": "Resources/corpus.v1.json",
+    "sha256": "d04d6c8e7604d87cfd4f8fa5ad15604e49815ed9eb8c74387881146fc8835f97",
+    "source": "docs/corpus.md",
+    "source_sha256": "7cc40d19942692c96bbd5d642cc11cc8cbd72631c9f79c73df9f9ccc942138c1"
+  },
+  "sources": [
+    {
+      "path": "docs/corpus.md",
+      "sections": [
+        "固定语料",
+        "六句听辨答案",
+        "第52行待定说明"
+      ],
+      "note": "20 条样句原文、Z1/E1/Z4/E4/C1/A3 的预期听清内容与特别检查、待确认读法"
+    },
+    {
+      "path": "docs/design.md",
+      "sections": [
+        "第9行",
+        "第19行"
+      ],
+      "note": "字幕保留原始编号；中文 0/1/2/7 读作洞/幺/两/拐，英文用 Niner 和 Decimal 的示例"
+    }
+  ],
+  "reading_rules": {
+    "zh-CN": {
+      "digits": {
+        "0": "洞",
+        "1": "幺",
+        "2": "两",
+        "3": "三",
+        "4": "四",
+        "5": "五",
+        "6": "六",
+        "7": "拐",
+        "8": "八",
+        "9": "九"
+      },
+      "decimal_word": "点",
+      "runway_word": "跑道",
+      "side": {
+        "L": "左",
+        "R": "右"
+      }
+    },
+    "en-US": {
+      "digits": {
+        "0": "Zero",
+        "1": "One",
+        "2": "Two",
+        "3": "Three",
+        "4": "Four",
+        "5": "Five",
+        "6": "Six",
+        "7": "Seven",
+        "8": "Eight",
+        "9": "Niner"
+      },
+      "decimal_word": "Decimal",
+      "runway_word": "Runway",
+      "side": {
+        "L": "Left",
+        "R": "Right"
+      }
+    },
+    "note": "依据 docs/design.md 的示例和语料中实际出现的读法归纳（如 0/1/2/7→洞/幺/两/拐、Niner、Decimal）；整套读法仍待审校，未冻结。"
+  },
+  "action_vocabulary": [
+    {
+      "type": "takeoff_clearance",
+      "label_zh": "起飞许可",
+      "source_phrases": [
+        "可以起飞",
+        "cleared for takeoff"
+      ]
+    },
+    {
+      "type": "landing_clearance",
+      "label_zh": "落地许可",
+      "source_phrases": [
+        "可以落地",
+        "cleared to land"
+      ]
+    },
+    {
+      "type": "hold_short",
+      "label_zh": "跑道外等待",
+      "source_phrases": [
+        "外等待",
+        "hold short"
+      ]
+    },
+    {
+      "type": "taxi_to_holding_point",
+      "label_zh": "滑行至等待点（跑道外等待）",
+      "source_phrases": [
+        "滑行至…外等待",
+        "taxi to holding point …"
+      ]
+    },
+    {
+      "type": "turn",
+      "label_zh": "转向（左/右转航向）",
+      "source_phrases": [
+        "左转航向…",
+        "右转航向…",
+        "turn left heading …",
+        "turn right heading …"
+      ]
+    },
+    {
+      "type": "maintain_altitude",
+      "label_zh": "保持高度",
+      "source_phrases": [
+        "保持高度…"
+      ]
+    },
+    {
+      "type": "climb_and_maintain",
+      "label_zh": "爬升并保持",
+      "source_phrases": [
+        "爬升保持…",
+        "climb and maintain …"
+      ]
+    },
+    {
+      "type": "descend_and_maintain",
+      "label_zh": "下降并保持",
+      "source_phrases": [
+        "descend and maintain …"
+      ]
+    },
+    {
+      "type": "go_around",
+      "label_zh": "复飞",
+      "source_phrases": [
+        "复飞",
+        "go around"
+      ]
+    },
+    {
+      "type": "contact",
+      "label_zh": "联系",
+      "source_phrases": [
+        "联系塔台…",
+        "联系进近…",
+        "contact Tower …"
+      ]
+    }
+  ],
+  "pending_policy": "顶层 pending=true 表示整份答案尚未冻结。条目级 pending 表示该条仍有未决读法，或该条字段答案系本次按原文补齐、未见于六句答案表。条目级 pending=false 仅表示该条关键内容已见 docs/corpus.md 六句答案表，不代表人工已冻结。",
+  "pending_items": [
+    {
+      "ids": [
+        "Z2",
+        "C3"
+      ],
+      "field": "altitude.reading",
+      "item": "“三千米”读法",
+      "status": "pending",
+      "source": "docs/corpus.md 第52行"
+    },
+    {
+      "ids": [
+        "A3"
+      ],
+      "field": "altitude.reading",
+      "item": "“幺两洞洞米”读法",
+      "status": "pending",
+      "source": "docs/corpus.md 第52行"
+    },
+    {
+      "ids": [
+        "E2"
+      ],
+      "field": "altitude.reading",
+      "item": "高度层 Flight Level Three One Zero 允许的读法",
+      "status": "pending",
+      "source": "docs/corpus.md 第52行"
+    },
+    {
+      "ids": [
+        "Z2",
+        "Z3",
+        "Z5",
+        "E2",
+        "E3",
+        "E5",
+        "C2",
+        "C3",
+        "C4",
+        "C5",
+        "A1",
+        "A2",
+        "A4",
+        "A5"
+      ],
+      "field": "*",
+      "item": "其余样句的字段答案（本次按原文补齐）",
+      "status": "pending",
+      "source": "docs/corpus.md 第52行：“全表筛错前还需要补齐其余样句的字段答案”"
+    },
+    {
+      "ids": [
+        "Z5",
+        "E5",
+        "C1",
+        "C2",
+        "C3",
+        "C5"
+      ],
+      "field": "frequency.unit",
+      "item": "频率单位",
+      "status": "pending",
+      "source": "原文与 docs/corpus.md 未写单位；MHz 仅为按航空 VHF 惯例的候选"
+    },
+    {
+      "ids": [
+        "Z3",
+        "E3",
+        "C3",
+        "C4"
+      ],
+      "field": "turn.unit",
+      "item": "航向单位",
+      "status": "pending",
+      "source": "原文与 docs/corpus.md 未写单位；deg（度）仅为惯例候选"
+    },
+    {
+      "ids": [
+        "A1",
+        "A2"
+      ],
+      "field": "wind.direction.unit",
+      "item": "风向单位/基准",
+      "status": "pending",
+      "source": "原文与 docs/corpus.md 未写单位/基准；deg 仅为惯例候选"
+    }
+  ],
+  "entries": [
+    {
+      "id": "Z1",
+      "order": 1,
+      "lang": "zh-CN",
+      "group": "short-zh",
+      "text": "国航幺两三四，跑道洞九左，可以起飞。",
+      "subtitle": "国航 1234 / 09L / 可以起飞",
+      "callsign": {
+        "display": "国航 1234",
+        "spoken": "国航幺两三四",
+        "airline": {
+          "display": "国航",
+          "spoken": "国航",
+          "cross_language_equivalent": "Air China（见 E1/E4）"
+        },
+        "number": {
+          "display": "1234",
+          "spoken": "幺两三四",
+          "digit_by_digit": true,
+          "leading_zero": false
+        },
+        "pending": false
+      },
+      "fields": {
+        "runway": {
+          "display": "09L",
+          "spoken": "跑道洞九左",
+          "number_display": "09",
+          "number_spoken": "洞九",
+          "side": "L",
+          "side_spoken": "左",
+          "side_meaning": "left",
+          "leading_zero": true,
+          "pending": false
+        },
+        "frequency": null,
+        "altitude": null,
+        "wind": null,
+        "taxiways": null
+      },
+      "action_sequence": [
+        {
+          "order": 1,
+          "type": "takeoff_clearance",
+          "label_zh": "起飞许可",
+          "display": "可以起飞",
+          "spoken": "可以起飞",
+          "direction": null,
+          "value": null,
+          "unit": null,
+          "params": {
+            "runway": "09L"
+          },
+          "pending": false,
+          "notes": []
+        }
+      ],
+      "key_facts": [
+        {
+          "field": "callsign",
+          "label_zh": "呼号",
+          "subtitle": "国航 1234",
+          "spoken": "国航幺两三四",
+          "pending": false
+        },
+        {
+          "field": "runway",
+          "label_zh": "跑道（含左右后缀）",
+          "subtitle": "09L",
+          "spoken": "跑道洞九左",
+          "pending": false
+        },
+        {
+          "field": "takeoff_clearance",
+          "label_zh": "起飞许可",
+          "subtitle": "可以起飞",
+          "spoken": "可以起飞",
+          "pending": false
+        }
+      ],
+      "number_readings": [
+        {
+          "role": "callsign",
+          "display": "1234",
+          "spoken": "幺两三四",
+          "leading_zero": false,
+          "pending": false,
+          "note": "逐位读；无前导零。"
+        },
+        {
+          "role": "runway",
+          "display": "09",
+          "spoken": "洞九",
+          "leading_zero": true,
+          "pending": false,
+          "note": "跑道号两位；首位 0 保留，读“洞”；后缀 L 读“左”。",
+          "leading_zero_digit": "0",
+          "leading_zero_spoken": "洞"
+        }
+      ],
+      "leading_zero_map": [
+        {
+          "role": "runway",
+          "display": "09",
+          "spoken": "洞九",
+          "leading_zero_digit": "0",
+          "leading_zero_spoken": "洞",
+          "note": "字幕保留两位 09；首位 0 读作“洞”，不可省略或读成“九”。"
+        }
+      ],
+      "review_status": "documented_expected_content",
+      "documented_expected": {
+        "table_row": "Z1、E1",
+        "expected": "国航 1234 / 09L / 起飞许可",
+        "special_check": "同一席位切换语言，左侧后缀不能丢失"
+      },
+      "pending": false,
+      "pending_fields": [],
+      "pending_notes": [
+        "docs/corpus.md 六句听辨答案给出预期听清内容；全套仍为待审校初稿，未冻结人工结论。"
+      ]
+    },
+    {
+      "id": "Z2",
+      "order": 2,
+      "lang": "zh-CN",
+      "group": "short-zh",
+      "text": "东航两三拐八，保持高度三千米。",
+      "subtitle": "东航 2378 / 保持高度 3000 米",
+      "callsign": {
+        "display": "东航 2378",
+        "spoken": "东航两三拐八",
+        "airline": {
+          "display": "东航",
+          "spoken": "东航",
+          "cross_language_equivalent": "China Eastern（见 E5）"
+        },
+        "number": {
+          "display": "2378",
+          "spoken": "两三拐八",
+          "digit_by_digit": true,
+          "leading_zero": false
+        },
+        "pending": false
+      },
+      "fields": {
+        "runway": null,
+        "frequency": null,
+        "altitude": {
+          "display": "3000 米",
+          "spoken": "三千米",
+          "value": 3000,
+          "unit": "m",
+          "unit_spoken": "米",
+          "unit_source": "explicit_in_text",
+          "pending": true,
+          "pending_note": "docs/corpus.md 第52行明确 Z2、C3 的“三千米”读法待确认；此处只照录原文并记数值 3000 米，不把“三千米”当作已审定读法。"
+        },
+        "wind": null,
+        "taxiways": null
+      },
+      "action_sequence": [
+        {
+          "order": 1,
+          "type": "maintain_altitude",
+          "label_zh": "保持高度",
+          "display": "保持高度 3000 米",
+          "spoken": "保持高度三千米",
+          "direction": null,
+          "value": 3000,
+          "unit": "m",
+          "params": {
+            "altitude_value": 3000,
+            "altitude_unit": "m"
+          },
+          "pending": true,
+          "notes": [
+            "docs/corpus.md 第52行明确 Z2、C3 的“三千米”读法待确认；此处只照录原文并记数值 3000 米，不把“三千米”当作已审定读法。"
+          ],
+          "unit_pending": false,
+          "unit_source": "explicit_in_text"
+        }
+      ],
+      "key_facts": [
+        {
+          "field": "callsign",
+          "label_zh": "呼号",
+          "subtitle": "东航 2378",
+          "spoken": "东航两三拐八",
+          "pending": false
+        },
+        {
+          "field": "maintain_altitude",
+          "label_zh": "保持高度（数值+单位）",
+          "subtitle": "保持高度 3000 米",
+          "spoken": "保持高度三千米",
+          "pending": true
+        }
+      ],
+      "number_readings": [
+        {
+          "role": "callsign",
+          "display": "2378",
+          "spoken": "两三拐八",
+          "leading_zero": false,
+          "pending": false,
+          "note": "逐位读；无前导零。"
+        },
+        {
+          "role": "altitude",
+          "display": "3000 米",
+          "spoken": "三千米",
+          "leading_zero": false,
+          "pending": true,
+          "note": "“三千米”读法待确认（docs/corpus.md 第52行）；数值 3000、单位 米 照原文。"
+        }
+      ],
+      "leading_zero_map": [],
+      "review_status": "filled_from_source_pending_review",
+      "documented_expected": null,
+      "pending": true,
+      "pending_fields": [
+        "altitude.reading"
+      ],
+      "pending_notes": [
+        "docs/corpus.md 第52行：全表筛错前还需要补齐其余样句的字段答案；本条字段答案按原文补齐，尚未经人工审校。",
+        "docs/corpus.md 第52行明确 Z2、C3 的“三千米”读法待确认；此处只照录原文并记数值 3000 米，不把“三千米”当作已审定读法。"
+      ]
+    },
+    {
+      "id": "Z3",
+      "order": 3,
+      "lang": "zh-CN",
+      "group": "short-zh",
+      "text": "南航六六洞洞，右转航向两拐洞。",
+      "subtitle": "南航 6600 / 右转航向 270",
+      "callsign": {
+        "display": "南航 6600",
+        "spoken": "南航六六洞洞",
+        "airline": {
+          "display": "南航",
+          "spoken": "南航",
+          "cross_language_equivalent": null
+        },
+        "number": {
+          "display": "6600",
+          "spoken": "六六洞洞",
+          "digit_by_digit": true,
+          "leading_zero": false
+        },
+        "pending": false
+      },
+      "fields": {
+        "runway": null,
+        "frequency": null,
+        "altitude": null,
+        "wind": null,
+        "taxiways": null
+      },
+      "action_sequence": [
+        {
+          "order": 1,
+          "type": "turn",
+          "label_zh": "转向",
+          "display": "右转航向 270",
+          "spoken": "右转航向两拐洞",
+          "direction": "right",
+          "value": 270,
+          "unit": "deg",
+          "params": {
+            "heading": "270",
+            "heading_unit": "deg"
+          },
+          "pending": true,
+          "notes": [
+            "原文与 docs/corpus.md 未写航向单位；deg（度）为惯例候选，待审校。"
+          ],
+          "unit_pending": true,
+          "unit_source": "convention_candidate"
+        }
+      ],
+      "key_facts": [
+        {
+          "field": "callsign",
+          "label_zh": "呼号",
+          "subtitle": "南航 6600",
+          "spoken": "南航六六洞洞",
+          "pending": false
+        },
+        {
+          "field": "turn",
+          "label_zh": "转向（方向+航向）",
+          "subtitle": "右转航向 270",
+          "spoken": "右转航向两拐洞",
+          "pending": true
+        }
+      ],
+      "number_readings": [
+        {
+          "role": "callsign",
+          "display": "6600",
+          "spoken": "六六洞洞",
+          "leading_zero": false,
+          "pending": false,
+          "note": "逐位读；两个 0 在末尾，读“洞”，不是前导零。"
+        },
+        {
+          "role": "heading",
+          "display": "270",
+          "spoken": "两拐洞",
+          "leading_zero": false,
+          "pending": false,
+          "note": "航向三位；无前导零；单位按惯例候选为度（待审校）。"
+        }
+      ],
+      "leading_zero_map": [],
+      "review_status": "filled_from_source_pending_review",
+      "documented_expected": null,
+      "pending": true,
+      "pending_fields": [
+        "action[0].unit"
+      ],
+      "pending_notes": [
+        "docs/corpus.md 第52行：全表筛错前还需要补齐其余样句的字段答案；本条字段答案按原文补齐，尚未经人工审校。",
+        "原文与 docs/corpus.md 未写航向单位；deg（度）为惯例候选，待审校。"
+      ]
+    },
+    {
+      "id": "Z4",
+      "order": 4,
+      "lang": "zh-CN",
+      "group": "short-zh",
+      "text": "国航洞幺拐，跑道洞九右外等待。",
+      "subtitle": "国航 017 / 09R 外等待",
+      "callsign": {
+        "display": "国航 017",
+        "spoken": "国航洞幺拐",
+        "airline": {
+          "display": "国航",
+          "spoken": "国航",
+          "cross_language_equivalent": "Air China（见 E1/E4）"
+        },
+        "number": {
+          "display": "017",
+          "spoken": "洞幺拐",
+          "digit_by_digit": true,
+          "leading_zero": true
+        },
+        "pending": false
+      },
+      "fields": {
+        "runway": {
+          "display": "09R",
+          "spoken": "跑道洞九右",
+          "number_display": "09",
+          "number_spoken": "洞九",
+          "side": "R",
+          "side_spoken": "右",
+          "side_meaning": "right",
+          "leading_zero": true,
+          "pending": false
+        },
+        "frequency": null,
+        "altitude": null,
+        "wind": null,
+        "taxiways": null
+      },
+      "action_sequence": [
+        {
+          "order": 1,
+          "type": "hold_short",
+          "label_zh": "跑道外等待",
+          "display": "09R 外等待",
+          "spoken": "跑道洞九右外等待",
+          "direction": null,
+          "value": null,
+          "unit": null,
+          "params": {
+            "runway": "09R",
+            "hold_intent": true
+          },
+          "pending": false,
+          "notes": []
+        }
+      ],
+      "key_facts": [
+        {
+          "field": "callsign",
+          "label_zh": "呼号（首位 0 保留）",
+          "subtitle": "国航 017",
+          "spoken": "国航洞幺拐",
+          "pending": false
+        },
+        {
+          "field": "runway",
+          "label_zh": "跑道（含左右后缀）",
+          "subtitle": "09R",
+          "spoken": "跑道洞九右",
+          "pending": false
+        },
+        {
+          "field": "hold_short",
+          "label_zh": "外等待意图",
+          "subtitle": "外等待",
+          "spoken": "外等待",
+          "pending": false
+        }
+      ],
+      "number_readings": [
+        {
+          "role": "callsign",
+          "display": "017",
+          "spoken": "洞幺拐",
+          "leading_zero": true,
+          "pending": false,
+          "note": "字幕保留三位 017；首位 0 读“洞”，不可省略。",
+          "leading_zero_digit": "0",
+          "leading_zero_spoken": "洞"
+        },
+        {
+          "role": "runway",
+          "display": "09",
+          "spoken": "洞九",
+          "leading_zero": true,
+          "pending": false,
+          "note": "跑道号两位；首位 0 保留，读“洞”；后缀 R 读“右”。",
+          "leading_zero_digit": "0",
+          "leading_zero_spoken": "洞"
+        }
+      ],
+      "leading_zero_map": [
+        {
+          "role": "callsign",
+          "display": "017",
+          "spoken": "洞幺拐",
+          "leading_zero_digit": "0",
+          "leading_zero_spoken": "洞",
+          "note": "字幕保留三位 017；首位 0 读作“洞”，不可读成“幺拐”。"
+        },
+        {
+          "role": "runway",
+          "display": "09",
+          "spoken": "洞九",
+          "leading_zero_digit": "0",
+          "leading_zero_spoken": "洞",
+          "note": "字幕保留两位 09；首位 0 读作“洞”。"
+        }
+      ],
+      "review_status": "documented_expected_content",
+      "documented_expected": {
+        "table_row": "Z4、E4",
+        "expected": "国航 017 / 09R 外等待",
+        "special_check": "保留航班号首位 0，等待意图和跑道方向都要听清"
+      },
+      "pending": false,
+      "pending_fields": [],
+      "pending_notes": [
+        "docs/corpus.md 六句听辨答案给出预期听清内容；全套仍为待审校初稿，未冻结人工结论。"
+      ]
+    },
+    {
+      "id": "Z5",
+      "order": 5,
+      "lang": "zh-CN",
+      "group": "short-zh",
+      "text": "东航两三拐八，联系塔台幺幺八点幺。",
+      "subtitle": "东航 2378 / 联系塔台 118.1",
+      "callsign": {
+        "display": "东航 2378",
+        "spoken": "东航两三拐八",
+        "airline": {
+          "display": "东航",
+          "spoken": "东航",
+          "cross_language_equivalent": "China Eastern（见 E5）"
+        },
+        "number": {
+          "display": "2378",
+          "spoken": "两三拐八",
+          "digit_by_digit": true,
+          "leading_zero": false
+        },
+        "pending": false
+      },
+      "fields": {
+        "runway": null,
+        "frequency": {
+          "display": "118.1",
+          "spoken": "幺幺八点幺",
+          "value": 118.1,
+          "unit": "MHz",
+          "unit_source": "convention_candidate",
+          "unit_pending": true,
+          "unit_note": "原文与 docs/corpus.md 未写频率单位；MHz 为航空 VHF 惯例候选，待审校。",
+          "station": {
+            "display": "塔台",
+            "spoken": "塔台"
+          },
+          "pending": true
+        },
+        "altitude": null,
+        "wind": null,
+        "taxiways": null
+      },
+      "action_sequence": [
+        {
+          "order": 1,
+          "type": "contact",
+          "label_zh": "联系",
+          "display": "联系塔台 118.1",
+          "spoken": "联系塔台幺幺八点幺",
+          "direction": null,
+          "value": 118.1,
+          "unit": "MHz",
+          "params": {
+            "station": "塔台",
+            "frequency": "118.1"
+          },
+          "pending": true,
+          "notes": [
+            "原文与 docs/corpus.md 未写频率单位；MHz 为航空 VHF 惯例候选，待审校。"
+          ],
+          "unit_pending": true,
+          "unit_source": "convention_candidate"
+        }
+      ],
+      "key_facts": [
+        {
+          "field": "callsign",
+          "label_zh": "呼号",
+          "subtitle": "东航 2378",
+          "spoken": "东航两三拐八",
+          "pending": false
+        },
+        {
+          "field": "contact",
+          "label_zh": "联系对象+频率",
+          "subtitle": "联系塔台 118.1",
+          "spoken": "联系塔台幺幺八点幺",
+          "pending": true
+        }
+      ],
+      "number_readings": [
+        {
+          "role": "callsign",
+          "display": "2378",
+          "spoken": "两三拐八",
+          "leading_zero": false,
+          "pending": false,
+          "note": "逐位读；无前导零。"
+        },
+        {
+          "role": "frequency",
+          "display": "118.1",
+          "spoken": "幺幺八点幺",
+          "leading_zero": false,
+          "pending": false,
+          "note": "小数点读“点”，前后逐位；单位按惯例候选为 MHz（待审校）。"
+        }
+      ],
+      "leading_zero_map": [],
+      "review_status": "filled_from_source_pending_review",
+      "documented_expected": null,
+      "pending": true,
+      "pending_fields": [
+        "frequency.unit"
+      ],
+      "pending_notes": [
+        "docs/corpus.md 第52行：全表筛错前还需要补齐其余样句的字段答案；本条字段答案按原文补齐，尚未经人工审校。",
+        "原文与 docs/corpus.md 未写频率单位；MHz 为航空 VHF 惯例候选，待审校。"
+      ]
+    },
+    {
+      "id": "E1",
+      "order": 6,
+      "lang": "en-US",
+      "group": "short-en",
+      "text": "Air China One Two Three Four, Runway Zero Niner Left, cleared for takeoff.",
+      "subtitle": "Air China 1234 / 09L / cleared for takeoff",
+      "callsign": {
+        "display": "Air China 1234",
+        "spoken": "Air China One Two Three Four",
+        "airline": {
+          "display": "Air China",
+          "spoken": "Air China",
+          "cross_language_equivalent": "国航（见 Z1/Z4）"
+        },
+        "number": {
+          "display": "1234",
+          "spoken": "One Two Three Four",
+          "digit_by_digit": true,
+          "leading_zero": false
+        },
+        "pending": false
+      },
+      "fields": {
+        "runway": {
+          "display": "09L",
+          "spoken": "Runway Zero Niner Left",
+          "number_display": "09",
+          "number_spoken": "Zero Niner",
+          "side": "L",
+          "side_spoken": "Left",
+          "side_meaning": "left",
+          "leading_zero": true,
+          "pending": false
+        },
+        "frequency": null,
+        "altitude": null,
+        "wind": null,
+        "taxiways": null
+      },
+      "action_sequence": [
+        {
+          "order": 1,
+          "type": "takeoff_clearance",
+          "label_zh": "起飞许可",
+          "display": "cleared for takeoff",
+          "spoken": "cleared for takeoff",
+          "direction": null,
+          "value": null,
+          "unit": null,
+          "params": {
+            "runway": "09L"
+          },
+          "pending": false,
+          "notes": []
+        }
+      ],
+      "key_facts": [
+        {
+          "field": "callsign",
+          "label_zh": "呼号",
+          "subtitle": "Air China 1234",
+          "spoken": "Air China One Two Three Four",
+          "pending": false
+        },
+        {
+          "field": "runway",
+          "label_zh": "跑道（含左右后缀）",
+          "subtitle": "09L",
+          "spoken": "Runway Zero Niner Left",
+          "pending": false
+        },
+        {
+          "field": "takeoff_clearance",
+          "label_zh": "起飞许可",
+          "subtitle": "cleared for takeoff",
+          "spoken": "cleared for takeoff",
+          "pending": false
+        }
+      ],
+      "number_readings": [
+        {
+          "role": "callsign",
+          "display": "1234",
+          "spoken": "One Two Three Four",
+          "leading_zero": false,
+          "pending": false,
+          "note": "逐位读；无前导零。"
+        },
+        {
+          "role": "runway",
+          "display": "09",
+          "spoken": "Zero Niner",
+          "leading_zero": true,
+          "pending": false,
+          "note": "跑道号两位；首位 0 保留读 Zero；9 读 Niner；后缀 L 读 Left。",
+          "leading_zero_digit": "0",
+          "leading_zero_spoken": "Zero"
+        }
+      ],
+      "leading_zero_map": [
+        {
+          "role": "runway",
+          "display": "09",
+          "spoken": "Zero Niner",
+          "leading_zero_digit": "0",
+          "leading_zero_spoken": "Zero",
+          "note": "字幕保留两位 09；首位 0 读作 Zero。"
+        }
+      ],
+      "review_status": "documented_expected_content",
+      "documented_expected": {
+        "table_row": "Z1、E1",
+        "expected": "国航 1234 / 09L / 起飞许可",
+        "special_check": "同一席位切换语言，左侧后缀不能丢失"
+      },
+      "pending": false,
+      "pending_fields": [],
+      "pending_notes": [
+        "docs/corpus.md 六句听辨答案给出预期听清内容；全套仍为待审校初稿，未冻结人工结论。"
+      ]
+    },
+    {
+      "id": "E2",
+      "order": 7,
+      "lang": "en-US",
+      "group": "short-en",
+      "text": "Lufthansa Seven Two Zero, climb and maintain Flight Level Three One Zero.",
+      "subtitle": "Lufthansa 720 / climb and maintain FL310",
+      "callsign": {
+        "display": "Lufthansa 720",
+        "spoken": "Lufthansa Seven Two Zero",
+        "airline": {
+          "display": "Lufthansa",
+          "spoken": "Lufthansa",
+          "cross_language_equivalent": null
+        },
+        "number": {
+          "display": "720",
+          "spoken": "Seven Two Zero",
+          "digit_by_digit": true,
+          "leading_zero": false
+        },
+        "pending": false
+      },
+      "fields": {
+        "runway": null,
+        "frequency": null,
+        "altitude": {
+          "display": "FL310",
+          "spoken": "Flight Level Three One Zero",
+          "value": 310,
+          "unit": "FL",
+          "unit_spoken": "flight level",
+          "unit_source": "documented_pending",
+          "pending": true,
+          "pending_note": "docs/corpus.md 第52行：E2 高度层允许的读法待确认。原文为 Flight Level Three One Zero；FL310 仅为按原文归一化的候选写法，不作为已冻结读法。"
+        },
+        "wind": null,
+        "taxiways": null
+      },
+      "action_sequence": [
+        {
+          "order": 1,
+          "type": "climb_and_maintain",
+          "label_zh": "爬升并保持",
+          "display": "climb and maintain FL310",
+          "spoken": "climb and maintain Flight Level Three One Zero",
+          "direction": null,
+          "value": 310,
+          "unit": "FL",
+          "params": {
+            "altitude_value": 310,
+            "altitude_unit": "FL",
+            "altitude_display": "FL310"
+          },
+          "pending": true,
+          "notes": [
+            "docs/corpus.md 第52行：E2 高度层允许的读法待确认。原文为 Flight Level Three One Zero；FL310 仅为按原文归一化的候选写法，不作为已冻结读法。"
+          ],
+          "unit_pending": false,
+          "unit_source": "explicit_in_text"
+        }
+      ],
+      "key_facts": [
+        {
+          "field": "callsign",
+          "label_zh": "呼号",
+          "subtitle": "Lufthansa 720",
+          "spoken": "Lufthansa Seven Two Zero",
+          "pending": false
+        },
+        {
+          "field": "climb_and_maintain",
+          "label_zh": "爬升并保持（高度层读法待定）",
+          "subtitle": "climb and maintain FL310",
+          "spoken": "climb and maintain Flight Level Three One Zero",
+          "pending": true
+        }
+      ],
+      "number_readings": [
+        {
+          "role": "callsign",
+          "display": "720",
+          "spoken": "Seven Two Zero",
+          "leading_zero": false,
+          "pending": false,
+          "note": "逐位读；无前导零。"
+        },
+        {
+          "role": "flight_level",
+          "display": "FL310",
+          "spoken": "Flight Level Three One Zero",
+          "leading_zero": false,
+          "pending": true,
+          "note": "高度层读法待确认（docs/corpus.md 第52行）；FL310 仅为候选归一化写法。"
+        }
+      ],
+      "leading_zero_map": [],
+      "review_status": "filled_from_source_pending_review",
+      "documented_expected": null,
+      "pending": true,
+      "pending_fields": [
+        "altitude.reading",
+        "altitude.normalization"
+      ],
+      "pending_notes": [
+        "docs/corpus.md 第52行：全表筛错前还需要补齐其余样句的字段答案；本条字段答案按原文补齐，尚未经人工审校。",
+        "docs/corpus.md 第52行：E2 高度层允许的读法待确认。原文为 Flight Level Three One Zero；FL310 仅为按原文归一化的候选写法，不作为已冻结读法。"
+      ]
+    },
+    {
+      "id": "E3",
+      "order": 8,
+      "lang": "en-US",
+      "group": "short-en",
+      "text": "United Eight Five Niner, turn right heading Two Seven Zero.",
+      "subtitle": "United 859 / turn right heading 270",
+      "callsign": {
+        "display": "United 859",
+        "spoken": "United Eight Five Niner",
+        "airline": {
+          "display": "United",
+          "spoken": "United",
+          "cross_language_equivalent": null
+        },
+        "number": {
+          "display": "859",
+          "spoken": "Eight Five Niner",
+          "digit_by_digit": true,
+          "leading_zero": false
+        },
+        "pending": false
+      },
+      "fields": {
+        "runway": null,
+        "frequency": null,
+        "altitude": null,
+        "wind": null,
+        "taxiways": null
+      },
+      "action_sequence": [
+        {
+          "order": 1,
+          "type": "turn",
+          "label_zh": "转向",
+          "display": "turn right heading 270",
+          "spoken": "turn right heading Two Seven Zero",
+          "direction": "right",
+          "value": 270,
+          "unit": "deg",
+          "params": {
+            "heading": "270",
+            "heading_unit": "deg"
+          },
+          "pending": true,
+          "notes": [
+            "原文与 docs/corpus.md 未写航向单位；deg（度）为惯例候选，待审校。"
+          ],
+          "unit_pending": true,
+          "unit_source": "convention_candidate"
+        }
+      ],
+      "key_facts": [
+        {
+          "field": "callsign",
+          "label_zh": "呼号",
+          "subtitle": "United 859",
+          "spoken": "United Eight Five Niner",
+          "pending": false
+        },
+        {
+          "field": "turn",
+          "label_zh": "转向（方向+航向）",
+          "subtitle": "turn right heading 270",
+          "spoken": "turn right heading Two Seven Zero",
+          "pending": true
+        }
+      ],
+      "number_readings": [
+        {
+          "role": "callsign",
+          "display": "859",
+          "spoken": "Eight Five Niner",
+          "leading_zero": false,
+          "pending": false,
+          "note": "逐位读；9 读 Niner；无前导零。"
+        },
+        {
+          "role": "heading",
+          "display": "270",
+          "spoken": "Two Seven Zero",
+          "leading_zero": false,
+          "pending": false,
+          "note": "航向三位；无前导零；单位按惯例候选为度（待审校）。"
+        }
+      ],
+      "leading_zero_map": [],
+      "review_status": "filled_from_source_pending_review",
+      "documented_expected": null,
+      "pending": true,
+      "pending_fields": [
+        "action[0].unit"
+      ],
+      "pending_notes": [
+        "docs/corpus.md 第52行：全表筛错前还需要补齐其余样句的字段答案；本条字段答案按原文补齐，尚未经人工审校。",
+        "原文与 docs/corpus.md 未写航向单位；deg（度）为惯例候选，待审校。"
+      ]
+    },
+    {
+      "id": "E4",
+      "order": 9,
+      "lang": "en-US",
+      "group": "short-en",
+      "text": "Air China Zero One Seven, hold short of Runway Zero Niner Right.",
+      "subtitle": "Air China 017 / hold short of Runway 09R",
+      "callsign": {
+        "display": "Air China 017",
+        "spoken": "Air China Zero One Seven",
+        "airline": {
+          "display": "Air China",
+          "spoken": "Air China",
+          "cross_language_equivalent": "国航（见 Z1/Z4）"
+        },
+        "number": {
+          "display": "017",
+          "spoken": "Zero One Seven",
+          "digit_by_digit": true,
+          "leading_zero": true
+        },
+        "pending": false
+      },
+      "fields": {
+        "runway": {
+          "display": "09R",
+          "spoken": "Runway Zero Niner Right",
+          "number_display": "09",
+          "number_spoken": "Zero Niner",
+          "side": "R",
+          "side_spoken": "Right",
+          "side_meaning": "right",
+          "leading_zero": true,
+          "pending": false
+        },
+        "frequency": null,
+        "altitude": null,
+        "wind": null,
+        "taxiways": null
+      },
+      "action_sequence": [
+        {
+          "order": 1,
+          "type": "hold_short",
+          "label_zh": "跑道外等待",
+          "display": "hold short of Runway 09R",
+          "spoken": "hold short of Runway Zero Niner Right",
+          "direction": null,
+          "value": null,
+          "unit": null,
+          "params": {
+            "runway": "09R",
+            "hold_intent": true
+          },
+          "pending": false,
+          "notes": []
+        }
+      ],
+      "key_facts": [
+        {
+          "field": "callsign",
+          "label_zh": "呼号（首位 0 保留）",
+          "subtitle": "Air China 017",
+          "spoken": "Air China Zero One Seven",
+          "pending": false
+        },
+        {
+          "field": "runway",
+          "label_zh": "跑道（含左右后缀）",
+          "subtitle": "09R",
+          "spoken": "Runway Zero Niner Right",
+          "pending": false
+        },
+        {
+          "field": "hold_short",
+          "label_zh": "外等待意图",
+          "subtitle": "hold short",
+          "spoken": "hold short",
+          "pending": false
+        }
+      ],
+      "number_readings": [
+        {
+          "role": "callsign",
+          "display": "017",
+          "spoken": "Zero One Seven",
+          "leading_zero": true,
+          "pending": false,
+          "note": "字幕保留三位 017；首位 0 读 Zero，不可省略。",
+          "leading_zero_digit": "0",
+          "leading_zero_spoken": "Zero"
+        },
+        {
+          "role": "runway",
+          "display": "09",
+          "spoken": "Zero Niner",
+          "leading_zero": true,
+          "pending": false,
+          "note": "跑道号两位；首位 0 读 Zero；9 读 Niner；后缀 R 读 Right。",
+          "leading_zero_digit": "0",
+          "leading_zero_spoken": "Zero"
+        }
+      ],
+      "leading_zero_map": [
+        {
+          "role": "callsign",
+          "display": "017",
+          "spoken": "Zero One Seven",
+          "leading_zero_digit": "0",
+          "leading_zero_spoken": "Zero",
+          "note": "字幕保留三位 017；首位 0 读作 Zero，不可读成 One Seven。"
+        },
+        {
+          "role": "runway",
+          "display": "09",
+          "spoken": "Zero Niner",
+          "leading_zero_digit": "0",
+          "leading_zero_spoken": "Zero",
+          "note": "字幕保留两位 09；首位 0 读作 Zero。"
+        }
+      ],
+      "review_status": "documented_expected_content",
+      "documented_expected": {
+        "table_row": "Z4、E4",
+        "expected": "国航 017 / 09R 外等待",
+        "special_check": "保留航班号首位 0，等待意图和跑道方向都要听清"
+      },
+      "pending": false,
+      "pending_fields": [],
+      "pending_notes": [
+        "docs/corpus.md 六句听辨答案给出预期听清内容；全套仍为待审校初稿，未冻结人工结论。"
+      ]
+    },
+    {
+      "id": "E5",
+      "order": 10,
+      "lang": "en-US",
+      "group": "short-en",
+      "text": "China Eastern Two Three Seven Eight, contact Tower One One Eight Decimal One.",
+      "subtitle": "China Eastern 2378 / contact Tower 118.1",
+      "callsign": {
+        "display": "China Eastern 2378",
+        "spoken": "China Eastern Two Three Seven Eight",
+        "airline": {
+          "display": "China Eastern",
+          "spoken": "China Eastern",
+          "cross_language_equivalent": "东航（见 Z5）"
+        },
+        "number": {
+          "display": "2378",
+          "spoken": "Two Three Seven Eight",
+          "digit_by_digit": true,
+          "leading_zero": false
+        },
+        "pending": false
+      },
+      "fields": {
+        "runway": null,
+        "frequency": {
+          "display": "118.1",
+          "spoken": "One One Eight Decimal One",
+          "value": 118.1,
+          "unit": "MHz",
+          "unit_source": "convention_candidate",
+          "unit_pending": true,
+          "unit_note": "原文与 docs/corpus.md 未写频率单位；MHz 为航空 VHF 惯例候选，待审校。",
+          "station": {
+            "display": "Tower",
+            "spoken": "Tower"
+          },
+          "pending": true
+        },
+        "altitude": null,
+        "wind": null,
+        "taxiways": null
+      },
+      "action_sequence": [
+        {
+          "order": 1,
+          "type": "contact",
+          "label_zh": "联系",
+          "display": "contact Tower 118.1",
+          "spoken": "contact Tower One One Eight Decimal One",
+          "direction": null,
+          "value": 118.1,
+          "unit": "MHz",
+          "params": {
+            "station": "Tower",
+            "frequency": "118.1"
+          },
+          "pending": true,
+          "notes": [
+            "原文与 docs/corpus.md 未写频率单位；MHz 为航空 VHF 惯例候选，待审校。"
+          ],
+          "unit_pending": true,
+          "unit_source": "convention_candidate"
+        }
+      ],
+      "key_facts": [
+        {
+          "field": "callsign",
+          "label_zh": "呼号",
+          "subtitle": "China Eastern 2378",
+          "spoken": "China Eastern Two Three Seven Eight",
+          "pending": false
+        },
+        {
+          "field": "contact",
+          "label_zh": "联系对象+频率",
+          "subtitle": "contact Tower 118.1",
+          "spoken": "contact Tower One One Eight Decimal One",
+          "pending": true
+        }
+      ],
+      "number_readings": [
+        {
+          "role": "callsign",
+          "display": "2378",
+          "spoken": "Two Three Seven Eight",
+          "leading_zero": false,
+          "pending": false,
+          "note": "逐位读；无前导零。"
+        },
+        {
+          "role": "frequency",
+          "display": "118.1",
+          "spoken": "One One Eight Decimal One",
+          "leading_zero": false,
+          "pending": false,
+          "note": "小数点读 Decimal，前后逐位；单位按惯例候选为 MHz（待审校）。"
+        }
+      ],
+      "leading_zero_map": [],
+      "review_status": "filled_from_source_pending_review",
+      "documented_expected": null,
+      "pending": true,
+      "pending_fields": [
+        "frequency.unit"
+      ],
+      "pending_notes": [
+        "docs/corpus.md 第52行：全表筛错前还需要补齐其余样句的字段答案；本条字段答案按原文补齐，尚未经人工审校。",
+        "原文与 docs/corpus.md 未写频率单位；MHz 为航空 VHF 惯例候选，待审校。"
+      ]
+    },
+    {
+      "id": "C1",
+      "order": 11,
+      "lang": "zh-CN",
+      "group": "compound-zh",
+      "text": "国航幺两三四，滑行至跑道两拐右外等待，联系塔台幺幺八点幺。",
+      "subtitle": "国航 1234 / 滑行至 27R 外等待 / 联系塔台 118.1",
+      "callsign": {
+        "display": "国航 1234",
+        "spoken": "国航幺两三四",
+        "airline": {
+          "display": "国航",
+          "spoken": "国航",
+          "cross_language_equivalent": "Air China（见 E1/E4）"
+        },
+        "number": {
+          "display": "1234",
+          "spoken": "幺两三四",
+          "digit_by_digit": true,
+          "leading_zero": false
+        },
+        "pending": false
+      },
+      "fields": {
+        "runway": {
+          "display": "27R",
+          "spoken": "跑道两拐右",
+          "number_display": "27",
+          "number_spoken": "两拐",
+          "side": "R",
+          "side_spoken": "右",
+          "side_meaning": "right",
+          "leading_zero": false,
+          "pending": false
+        },
+        "frequency": {
+          "display": "118.1",
+          "spoken": "幺幺八点幺",
+          "value": 118.1,
+          "unit": "MHz",
+          "unit_source": "convention_candidate",
+          "unit_pending": true,
+          "unit_note": "原文与 docs/corpus.md 未写频率单位；MHz 为航空 VHF 惯例候选，待审校。",
+          "station": {
+            "display": "塔台",
+            "spoken": "塔台"
+          },
+          "pending": true
+        },
+        "altitude": null,
+        "wind": null,
+        "taxiways": null
+      },
+      "action_sequence": [
+        {
+          "order": 1,
+          "type": "taxi_to_holding_point",
+          "label_zh": "滑行至等待点（跑道外等待）",
+          "display": "滑行至 27R 外等待",
+          "spoken": "滑行至跑道两拐右外等待",
+          "direction": null,
+          "value": null,
+          "unit": null,
+          "params": {
+            "runway": "27R",
+            "hold_intent": true
+          },
+          "pending": false,
+          "notes": []
+        },
+        {
+          "order": 2,
+          "type": "contact",
+          "label_zh": "联系",
+          "display": "联系塔台 118.1",
+          "spoken": "联系塔台幺幺八点幺",
+          "direction": null,
+          "value": 118.1,
+          "unit": "MHz",
+          "params": {
+            "station": "塔台",
+            "frequency": "118.1"
+          },
+          "pending": true,
+          "notes": [
+            "原文与 docs/corpus.md 未写频率单位；MHz 为航空 VHF 惯例候选，待审校。"
+          ],
+          "unit_pending": true,
+          "unit_source": "convention_candidate"
+        }
+      ],
+      "key_facts": [
+        {
+          "field": "callsign",
+          "label_zh": "呼号",
+          "subtitle": "国航 1234",
+          "spoken": "国航幺两三四",
+          "pending": false
+        },
+        {
+          "field": "taxi_to_holding_point",
+          "label_zh": "滑行至等待点（含外等待意图）",
+          "subtitle": "滑行至 27R 外等待",
+          "spoken": "滑行至跑道两拐右外等待",
+          "pending": false
+        },
+        {
+          "field": "contact",
+          "label_zh": "联系对象+频率",
+          "subtitle": "联系塔台 118.1",
+          "spoken": "联系塔台幺幺八点幺",
+          "pending": true
+        }
+      ],
+      "number_readings": [
+        {
+          "role": "callsign",
+          "display": "1234",
+          "spoken": "幺两三四",
+          "leading_zero": false,
+          "pending": false,
+          "note": "逐位读；无前导零。"
+        },
+        {
+          "role": "runway",
+          "display": "27",
+          "spoken": "两拐",
+          "leading_zero": false,
+          "pending": false,
+          "note": "跑道号两位；无前导零；后缀 R 读“右”。"
+        },
+        {
+          "role": "frequency",
+          "display": "118.1",
+          "spoken": "幺幺八点幺",
+          "leading_zero": false,
+          "pending": false,
+          "note": "小数点读“点”，前后逐位；单位按惯例候选为 MHz（待审校）。"
+        }
+      ],
+      "leading_zero_map": [],
+      "review_status": "documented_expected_content",
+      "documented_expected": {
+        "table_row": "C1",
+        "expected": "国航 1234 / 滑行至 27R 外等待 / 联系塔台 118.1",
+        "special_check": "不能吞掉等待动作，频率小数点前后不得串读"
+      },
+      "pending": true,
+      "pending_fields": [
+        "frequency.unit"
+      ],
+      "pending_notes": [
+        "docs/corpus.md 六句听辨答案给出预期听清内容；全套仍为待审校初稿，未冻结人工结论。",
+        "原文与 docs/corpus.md 未写频率单位；MHz 为航空 VHF 惯例候选，待审校。"
+      ]
+    },
+    {
+      "id": "C2",
+      "order": 12,
+      "lang": "en-US",
+      "group": "compound-en",
+      "text": "Speedbird One Six Niner, taxi to holding point Runway Two Seven Right via Alpha Bravo, contact Tower One One Eight Decimal One.",
+      "subtitle": "Speedbird 169 / taxi to holding point 27R via Alpha Bravo / contact Tower 118.1",
+      "callsign": {
+        "display": "Speedbird 169",
+        "spoken": "Speedbird One Six Niner",
+        "airline": {
+          "display": "Speedbird",
+          "spoken": "Speedbird",
+          "cross_language_equivalent": null
+        },
+        "number": {
+          "display": "169",
+          "spoken": "One Six Niner",
+          "digit_by_digit": true,
+          "leading_zero": false
+        },
+        "pending": false
+      },
+      "fields": {
+        "runway": {
+          "display": "27R",
+          "spoken": "Runway Two Seven Right",
+          "number_display": "27",
+          "number_spoken": "Two Seven",
+          "side": "R",
+          "side_spoken": "Right",
+          "side_meaning": "right",
+          "leading_zero": false,
+          "pending": false
+        },
+        "frequency": {
+          "display": "118.1",
+          "spoken": "One One Eight Decimal One",
+          "value": 118.1,
+          "unit": "MHz",
+          "unit_source": "convention_candidate",
+          "unit_pending": true,
+          "unit_note": "原文与 docs/corpus.md 未写频率单位；MHz 为航空 VHF 惯例候选，待审校。",
+          "station": {
+            "display": "Tower",
+            "spoken": "Tower"
+          },
+          "pending": true
+        },
+        "altitude": null,
+        "wind": null,
+        "taxiways": [
+          {
+            "display": "Alpha",
+            "spoken": "Alpha"
+          },
+          {
+            "display": "Bravo",
+            "spoken": "Bravo"
+          }
+        ]
+      },
+      "action_sequence": [
+        {
+          "order": 1,
+          "type": "taxi_to_holding_point",
+          "label_zh": "滑行至等待点（跑道外等待）",
+          "display": "taxi to holding point 27R via Alpha Bravo",
+          "spoken": "taxi to holding point Runway Two Seven Right via Alpha Bravo",
+          "direction": null,
+          "value": null,
+          "unit": null,
+          "params": {
+            "runway": "27R",
+            "taxiways": [
+              "Alpha",
+              "Bravo"
+            ],
+            "hold_intent": true
+          },
+          "pending": false,
+          "notes": []
+        },
+        {
+          "order": 2,
+          "type": "contact",
+          "label_zh": "联系",
+          "display": "contact Tower 118.1",
+          "spoken": "contact Tower One One Eight Decimal One",
+          "direction": null,
+          "value": 118.1,
+          "unit": "MHz",
+          "params": {
+            "station": "Tower",
+            "frequency": "118.1"
+          },
+          "pending": true,
+          "notes": [
+            "原文与 docs/corpus.md 未写频率单位；MHz 为航空 VHF 惯例候选，待审校。"
+          ],
+          "unit_pending": true,
+          "unit_source": "convention_candidate"
+        }
+      ],
+      "key_facts": [
+        {
+          "field": "callsign",
+          "label_zh": "呼号",
+          "subtitle": "Speedbird 169",
+          "spoken": "Speedbird One Six Niner",
+          "pending": false
+        },
+        {
+          "field": "taxi_to_holding_point",
+          "label_zh": "滑行至等待点（含滑行道与外等待意图）",
+          "subtitle": "taxi to holding point 27R via Alpha Bravo",
+          "spoken": "taxi to holding point Runway Two Seven Right via Alpha Bravo",
+          "pending": false
+        },
+        {
+          "field": "contact",
+          "label_zh": "联系对象+频率",
+          "subtitle": "contact Tower 118.1",
+          "spoken": "contact Tower One One Eight Decimal One",
+          "pending": true
+        }
+      ],
+      "number_readings": [
+        {
+          "role": "callsign",
+          "display": "169",
+          "spoken": "One Six Niner",
+          "leading_zero": false,
+          "pending": false,
+          "note": "逐位读；9 读 Niner；无前导零。"
+        },
+        {
+          "role": "runway",
+          "display": "27",
+          "spoken": "Two Seven",
+          "leading_zero": false,
+          "pending": false,
+          "note": "跑道号两位；无前导零；后缀 R 读 Right。"
+        },
+        {
+          "role": "frequency",
+          "display": "118.1",
+          "spoken": "One One Eight Decimal One",
+          "leading_zero": false,
+          "pending": false,
+          "note": "小数点读 Decimal，前后逐位；单位按惯例候选为 MHz（待审校）。"
+        }
+      ],
+      "leading_zero_map": [],
+      "review_status": "filled_from_source_pending_review",
+      "documented_expected": null,
+      "pending": true,
+      "pending_fields": [
+        "frequency.unit"
+      ],
+      "pending_notes": [
+        "docs/corpus.md 第52行：全表筛错前还需要补齐其余样句的字段答案；本条字段答案按原文补齐，尚未经人工审校。",
+        "原文与 docs/corpus.md 未写频率单位；MHz 为航空 VHF 惯例候选，待审校。"
+      ]
+    },
+    {
+      "id": "C3",
+      "order": 13,
+      "lang": "zh-CN",
+      "group": "compound-zh",
+      "text": "南航六六洞洞，左转航向洞九洞，保持高度三千米，联系进近幺两四点五。",
+      "subtitle": "南航 6600 / 左转航向 090 / 保持高度 3000 米 / 联系进近 124.5",
+      "callsign": {
+        "display": "南航 6600",
+        "spoken": "南航六六洞洞",
+        "airline": {
+          "display": "南航",
+          "spoken": "南航",
+          "cross_language_equivalent": null
+        },
+        "number": {
+          "display": "6600",
+          "spoken": "六六洞洞",
+          "digit_by_digit": true,
+          "leading_zero": false
+        },
+        "pending": false
+      },
+      "fields": {
+        "runway": null,
+        "frequency": {
+          "display": "124.5",
+          "spoken": "幺两四点五",
+          "value": 124.5,
+          "unit": "MHz",
+          "unit_source": "convention_candidate",
+          "unit_pending": true,
+          "unit_note": "原文与 docs/corpus.md 未写频率单位；MHz 为航空 VHF 惯例候选，待审校。",
+          "station": {
+            "display": "进近",
+            "spoken": "进近"
+          },
+          "pending": true
+        },
+        "altitude": {
+          "display": "3000 米",
+          "spoken": "三千米",
+          "value": 3000,
+          "unit": "m",
+          "unit_spoken": "米",
+          "unit_source": "explicit_in_text",
+          "pending": true,
+          "pending_note": "docs/corpus.md 第52行明确 Z2、C3 的“三千米”读法待确认；此处只照录原文并记数值 3000 米，不把“三千米”当作已审定读法。"
+        },
+        "wind": null,
+        "taxiways": null
+      },
+      "action_sequence": [
+        {
+          "order": 1,
+          "type": "turn",
+          "label_zh": "转向",
+          "display": "左转航向 090",
+          "spoken": "左转航向洞九洞",
+          "direction": "left",
+          "value": 90,
+          "unit": "deg",
+          "params": {
+            "heading": "090",
+            "heading_unit": "deg"
+          },
+          "pending": true,
+          "notes": [
+            "原文与 docs/corpus.md 未写航向单位；deg（度）为惯例候选，待审校。"
+          ],
+          "unit_pending": true,
+          "unit_source": "convention_candidate"
+        },
+        {
+          "order": 2,
+          "type": "maintain_altitude",
+          "label_zh": "保持高度",
+          "display": "保持高度 3000 米",
+          "spoken": "保持高度三千米",
+          "direction": null,
+          "value": 3000,
+          "unit": "m",
+          "params": {
+            "altitude_value": 3000,
+            "altitude_unit": "m"
+          },
+          "pending": true,
+          "notes": [
+            "docs/corpus.md 第52行明确 Z2、C3 的“三千米”读法待确认；此处只照录原文并记数值 3000 米，不把“三千米”当作已审定读法。"
+          ],
+          "unit_pending": false,
+          "unit_source": "explicit_in_text"
+        },
+        {
+          "order": 3,
+          "type": "contact",
+          "label_zh": "联系",
+          "display": "联系进近 124.5",
+          "spoken": "联系进近幺两四点五",
+          "direction": null,
+          "value": 124.5,
+          "unit": "MHz",
+          "params": {
+            "station": "进近",
+            "frequency": "124.5"
+          },
+          "pending": true,
+          "notes": [
+            "原文与 docs/corpus.md 未写频率单位；MHz 为航空 VHF 惯例候选，待审校。"
+          ],
+          "unit_pending": true,
+          "unit_source": "convention_candidate"
+        }
+      ],
+      "key_facts": [
+        {
+          "field": "callsign",
+          "label_zh": "呼号",
+          "subtitle": "南航 6600",
+          "spoken": "南航六六洞洞",
+          "pending": false
+        },
+        {
+          "field": "turn",
+          "label_zh": "转向（方向+航向）",
+          "subtitle": "左转航向 090",
+          "spoken": "左转航向洞九洞",
+          "pending": true
+        },
+        {
+          "field": "maintain_altitude",
+          "label_zh": "保持高度（数值+单位）",
+          "subtitle": "保持高度 3000 米",
+          "spoken": "保持高度三千米",
+          "pending": true
+        },
+        {
+          "field": "contact",
+          "label_zh": "联系对象+频率",
+          "subtitle": "联系进近 124.5",
+          "spoken": "联系进近幺两四点五",
+          "pending": true
+        }
+      ],
+      "number_readings": [
+        {
+          "role": "callsign",
+          "display": "6600",
+          "spoken": "六六洞洞",
+          "leading_zero": false,
+          "pending": false,
+          "note": "逐位读；两个 0 在末尾，读“洞”，不是前导零。"
+        },
+        {
+          "role": "heading",
+          "display": "090",
+          "spoken": "洞九洞",
+          "leading_zero": true,
+          "pending": false,
+          "note": "航向三位；首位 0 保留读“洞”；单位按惯例候选为度（待审校）。",
+          "leading_zero_digit": "0",
+          "leading_zero_spoken": "洞"
+        },
+        {
+          "role": "altitude",
+          "display": "3000 米",
+          "spoken": "三千米",
+          "leading_zero": false,
+          "pending": true,
+          "note": "“三千米”读法待确认（docs/corpus.md 第52行）。"
+        },
+        {
+          "role": "frequency",
+          "display": "124.5",
+          "spoken": "幺两四点五",
+          "leading_zero": false,
+          "pending": false,
+          "note": "小数点读“点”，前后逐位；单位按惯例候选为 MHz（待审校）。"
+        }
+      ],
+      "leading_zero_map": [
+        {
+          "role": "heading",
+          "display": "090",
+          "spoken": "洞九洞",
+          "leading_zero_digit": "0",
+          "leading_zero_spoken": "洞",
+          "note": "航向三位保留前导 0；首位 0 读作“洞”，读“洞九洞”。"
+        }
+      ],
+      "review_status": "filled_from_source_pending_review",
+      "documented_expected": null,
+      "pending": true,
+      "pending_fields": [
+        "action[0].unit",
+        "altitude.reading",
+        "action[2].unit"
+      ],
+      "pending_notes": [
+        "docs/corpus.md 第52行：全表筛错前还需要补齐其余样句的字段答案；本条字段答案按原文补齐，尚未经人工审校。",
+        "原文与 docs/corpus.md 未写航向单位；deg（度）为惯例候选，待审校。",
+        "docs/corpus.md 第52行明确 Z2、C3 的“三千米”读法待确认；此处只照录原文并记数值 3000 米，不把“三千米”当作已审定读法。",
+        "原文与 docs/corpus.md 未写频率单位；MHz 为航空 VHF 惯例候选，待审校。"
+      ]
+    },
+    {
+      "id": "C4",
+      "order": 14,
+      "lang": "en-US",
+      "group": "compound-en",
+      "text": "United Eight Five Niner, turn left heading Zero Niner Zero, descend and maintain three thousand feet.",
+      "subtitle": "United 859 / turn left heading 090 / descend and maintain 3000 ft",
+      "callsign": {
+        "display": "United 859",
+        "spoken": "United Eight Five Niner",
+        "airline": {
+          "display": "United",
+          "spoken": "United",
+          "cross_language_equivalent": null
+        },
+        "number": {
+          "display": "859",
+          "spoken": "Eight Five Niner",
+          "digit_by_digit": true,
+          "leading_zero": false
+        },
+        "pending": false
+      },
+      "fields": {
+        "runway": null,
+        "frequency": null,
+        "altitude": {
+          "display": "3000 ft",
+          "spoken": "three thousand feet",
+          "value": 3000,
+          "unit": "ft",
+          "unit_spoken": "feet",
+          "unit_source": "explicit_in_text",
+          "pending": false
+        },
+        "wind": null,
+        "taxiways": null
+      },
+      "action_sequence": [
+        {
+          "order": 1,
+          "type": "turn",
+          "label_zh": "转向",
+          "display": "turn left heading 090",
+          "spoken": "turn left heading Zero Niner Zero",
+          "direction": "left",
+          "value": 90,
+          "unit": "deg",
+          "params": {
+            "heading": "090",
+            "heading_unit": "deg"
+          },
+          "pending": true,
+          "notes": [
+            "原文与 docs/corpus.md 未写航向单位；deg（度）为惯例候选，待审校。"
+          ],
+          "unit_pending": true,
+          "unit_source": "convention_candidate"
+        },
+        {
+          "order": 2,
+          "type": "descend_and_maintain",
+          "label_zh": "下降并保持",
+          "display": "descend and maintain 3000 ft",
+          "spoken": "descend and maintain three thousand feet",
+          "direction": null,
+          "value": 3000,
+          "unit": "ft",
+          "params": {
+            "altitude_value": 3000,
+            "altitude_unit": "ft"
+          },
+          "pending": false,
+          "notes": [],
+          "unit_pending": false,
+          "unit_source": "explicit_in_text"
+        }
+      ],
+      "key_facts": [
+        {
+          "field": "callsign",
+          "label_zh": "呼号",
+          "subtitle": "United 859",
+          "spoken": "United Eight Five Niner",
+          "pending": false
+        },
+        {
+          "field": "turn",
+          "label_zh": "转向（方向+航向）",
+          "subtitle": "turn left heading 090",
+          "spoken": "turn left heading Zero Niner Zero",
+          "pending": true
+        },
+        {
+          "field": "descend_and_maintain",
+          "label_zh": "下降并保持（数值+单位）",
+          "subtitle": "descend and maintain 3000 ft",
+          "spoken": "descend and maintain three thousand feet",
+          "pending": false
+        }
+      ],
+      "number_readings": [
+        {
+          "role": "callsign",
+          "display": "859",
+          "spoken": "Eight Five Niner",
+          "leading_zero": false,
+          "pending": false,
+          "note": "逐位读；9 读 Niner；无前导零。"
+        },
+        {
+          "role": "heading",
+          "display": "090",
+          "spoken": "Zero Niner Zero",
+          "leading_zero": true,
+          "pending": false,
+          "note": "航向三位；首位 0 保留读 Zero；单位按惯例候选为度（待审校）。",
+          "leading_zero_digit": "0",
+          "leading_zero_spoken": "Zero"
+        },
+        {
+          "role": "altitude",
+          "display": "3000 ft",
+          "spoken": "three thousand feet",
+          "leading_zero": false,
+          "pending": false,
+          "note": "数值 3000，单位 feet（英尺）；原文为整千读法。"
+        }
+      ],
+      "leading_zero_map": [
+        {
+          "role": "heading",
+          "display": "090",
+          "spoken": "Zero Niner Zero",
+          "leading_zero_digit": "0",
+          "leading_zero_spoken": "Zero",
+          "note": "航向三位保留前导 0；首位 0 读作 Zero，读 Zero Niner Zero。"
+        }
+      ],
+      "review_status": "filled_from_source_pending_review",
+      "documented_expected": null,
+      "pending": true,
+      "pending_fields": [
+        "action[0].unit"
+      ],
+      "pending_notes": [
+        "docs/corpus.md 第52行：全表筛错前还需要补齐其余样句的字段答案；本条字段答案按原文补齐，尚未经人工审校。",
+        "原文与 docs/corpus.md 未写航向单位；deg（度）为惯例候选，待审校。"
+      ]
+    },
+    {
+      "id": "C5",
+      "order": 15,
+      "lang": "en-US",
+      "group": "compound-en",
+      "text": "Cathay Three Eight Zero, hold short of Runway Two Seven Left, contact Tower One One Eight Decimal One.",
+      "subtitle": "Cathay 380 / hold short of Runway 27L / contact Tower 118.1",
+      "callsign": {
+        "display": "Cathay 380",
+        "spoken": "Cathay Three Eight Zero",
+        "airline": {
+          "display": "Cathay",
+          "spoken": "Cathay",
+          "cross_language_equivalent": null
+        },
+        "number": {
+          "display": "380",
+          "spoken": "Three Eight Zero",
+          "digit_by_digit": true,
+          "leading_zero": false
+        },
+        "pending": false
+      },
+      "fields": {
+        "runway": {
+          "display": "27L",
+          "spoken": "Runway Two Seven Left",
+          "number_display": "27",
+          "number_spoken": "Two Seven",
+          "side": "L",
+          "side_spoken": "Left",
+          "side_meaning": "left",
+          "leading_zero": false,
+          "pending": false
+        },
+        "frequency": {
+          "display": "118.1",
+          "spoken": "One One Eight Decimal One",
+          "value": 118.1,
+          "unit": "MHz",
+          "unit_source": "convention_candidate",
+          "unit_pending": true,
+          "unit_note": "原文与 docs/corpus.md 未写频率单位；MHz 为航空 VHF 惯例候选，待审校。",
+          "station": {
+            "display": "Tower",
+            "spoken": "Tower"
+          },
+          "pending": true
+        },
+        "altitude": null,
+        "wind": null,
+        "taxiways": null
+      },
+      "action_sequence": [
+        {
+          "order": 1,
+          "type": "hold_short",
+          "label_zh": "跑道外等待",
+          "display": "hold short of Runway 27L",
+          "spoken": "hold short of Runway Two Seven Left",
+          "direction": null,
+          "value": null,
+          "unit": null,
+          "params": {
+            "runway": "27L",
+            "hold_intent": true
+          },
+          "pending": false,
+          "notes": []
+        },
+        {
+          "order": 2,
+          "type": "contact",
+          "label_zh": "联系",
+          "display": "contact Tower 118.1",
+          "spoken": "contact Tower One One Eight Decimal One",
+          "direction": null,
+          "value": 118.1,
+          "unit": "MHz",
+          "params": {
+            "station": "Tower",
+            "frequency": "118.1"
+          },
+          "pending": true,
+          "notes": [
+            "原文与 docs/corpus.md 未写频率单位；MHz 为航空 VHF 惯例候选，待审校。"
+          ],
+          "unit_pending": true,
+          "unit_source": "convention_candidate"
+        }
+      ],
+      "key_facts": [
+        {
+          "field": "callsign",
+          "label_zh": "呼号",
+          "subtitle": "Cathay 380",
+          "spoken": "Cathay Three Eight Zero",
+          "pending": false
+        },
+        {
+          "field": "hold_short",
+          "label_zh": "外等待意图（含跑道）",
+          "subtitle": "hold short of Runway 27L",
+          "spoken": "hold short of Runway Two Seven Left",
+          "pending": false
+        },
+        {
+          "field": "contact",
+          "label_zh": "联系对象+频率",
+          "subtitle": "contact Tower 118.1",
+          "spoken": "contact Tower One One Eight Decimal One",
+          "pending": true
+        }
+      ],
+      "number_readings": [
+        {
+          "role": "callsign",
+          "display": "380",
+          "spoken": "Three Eight Zero",
+          "leading_zero": false,
+          "pending": false,
+          "note": "逐位读；无前导零。"
+        },
+        {
+          "role": "runway",
+          "display": "27",
+          "spoken": "Two Seven",
+          "leading_zero": false,
+          "pending": false,
+          "note": "跑道号两位；无前导零；后缀 L 读 Left。"
+        },
+        {
+          "role": "frequency",
+          "display": "118.1",
+          "spoken": "One One Eight Decimal One",
+          "leading_zero": false,
+          "pending": false,
+          "note": "小数点读 Decimal，前后逐位；单位按惯例候选为 MHz（待审校）。"
+        }
+      ],
+      "leading_zero_map": [],
+      "review_status": "filled_from_source_pending_review",
+      "documented_expected": null,
+      "pending": true,
+      "pending_fields": [
+        "frequency.unit"
+      ],
+      "pending_notes": [
+        "docs/corpus.md 第52行：全表筛错前还需要补齐其余样句的字段答案；本条字段答案按原文补齐，尚未经人工审校。",
+        "原文与 docs/corpus.md 未写频率单位；MHz 为航空 VHF 惯例候选，待审校。"
+      ]
+    },
+    {
+      "id": "A1",
+      "order": 16,
+      "lang": "zh-CN",
+      "group": "switch",
+      "text": "海航拐三两幺，跑道洞九左，可以落地，地面风幺八洞，五米每秒。",
+      "subtitle": "海航 7321 / 09L / 可以落地 / 地面风 180 / 5 米每秒",
+      "callsign": {
+        "display": "海航 7321",
+        "spoken": "海航拐三两幺",
+        "airline": {
+          "display": "海航",
+          "spoken": "海航",
+          "cross_language_equivalent": null
+        },
+        "number": {
+          "display": "7321",
+          "spoken": "拐三两幺",
+          "digit_by_digit": true,
+          "leading_zero": false
+        },
+        "pending": false
+      },
+      "fields": {
+        "runway": {
+          "display": "09L",
+          "spoken": "跑道洞九左",
+          "number_display": "09",
+          "number_spoken": "洞九",
+          "side": "L",
+          "side_spoken": "左",
+          "side_meaning": "left",
+          "leading_zero": true,
+          "pending": false
+        },
+        "frequency": null,
+        "altitude": null,
+        "wind": {
+          "spoken": "地面风幺八洞，五米每秒",
+          "display": "地面风 180 / 5 米每秒",
+          "direction": {
+            "display": "180",
+            "spoken": "幺八洞",
+            "unit": "deg",
+            "unit_source": "convention_candidate",
+            "unit_pending": true,
+            "unit_note": "原文与 docs/corpus.md 未写风向单位/基准；deg（度）为惯例候选，待审校。",
+            "pending": true
+          },
+          "speed": {
+            "display": "5",
+            "spoken": "五",
+            "unit": "m/s",
+            "unit_spoken": "米每秒",
+            "pending": false
+          },
+          "pending": true
+        },
+        "taxiways": null
+      },
+      "action_sequence": [
+        {
+          "order": 1,
+          "type": "landing_clearance",
+          "label_zh": "落地许可",
+          "display": "可以落地",
+          "spoken": "可以落地",
+          "direction": null,
+          "value": null,
+          "unit": null,
+          "params": {
+            "runway": "09L"
+          },
+          "pending": false,
+          "notes": []
+        }
+      ],
+      "key_facts": [
+        {
+          "field": "callsign",
+          "label_zh": "呼号",
+          "subtitle": "海航 7321",
+          "spoken": "海航拐三两幺",
+          "pending": false
+        },
+        {
+          "field": "runway",
+          "label_zh": "跑道（含左右后缀）",
+          "subtitle": "09L",
+          "spoken": "跑道洞九左",
+          "pending": false
+        },
+        {
+          "field": "landing_clearance",
+          "label_zh": "落地许可",
+          "subtitle": "可以落地",
+          "spoken": "可以落地",
+          "pending": false
+        },
+        {
+          "field": "wind",
+          "label_zh": "地面风（风向+风速单位）",
+          "subtitle": "地面风 180 / 5 米每秒",
+          "spoken": "地面风幺八洞，五米每秒",
+          "pending": true
+        }
+      ],
+      "number_readings": [
+        {
+          "role": "callsign",
+          "display": "7321",
+          "spoken": "拐三两幺",
+          "leading_zero": false,
+          "pending": false,
+          "note": "逐位读；无前导零。"
+        },
+        {
+          "role": "runway",
+          "display": "09",
+          "spoken": "洞九",
+          "leading_zero": true,
+          "pending": false,
+          "note": "跑道号两位；首位 0 保留读“洞”；后缀 L 读“左”。",
+          "leading_zero_digit": "0",
+          "leading_zero_spoken": "洞"
+        },
+        {
+          "role": "wind_direction",
+          "display": "180",
+          "spoken": "幺八洞",
+          "leading_zero": false,
+          "pending": false,
+          "note": "风向；单位/基准按惯例候选为度（待审校）。"
+        },
+        {
+          "role": "wind_speed",
+          "display": "5 米每秒",
+          "spoken": "五米每秒",
+          "leading_zero": false,
+          "pending": false,
+          "note": "速度 5，单位 米每秒（原文明确）。"
+        }
+      ],
+      "leading_zero_map": [
+        {
+          "role": "runway",
+          "display": "09",
+          "spoken": "洞九",
+          "leading_zero_digit": "0",
+          "leading_zero_spoken": "洞",
+          "note": "字幕保留两位 09；首位 0 读作“洞”。"
+        }
+      ],
+      "review_status": "filled_from_source_pending_review",
+      "documented_expected": null,
+      "pending": true,
+      "pending_fields": [
+        "wind.direction.unit"
+      ],
+      "pending_notes": [
+        "docs/corpus.md 第52行：全表筛错前还需要补齐其余样句的字段答案；本条字段答案按原文补齐，尚未经人工审校。",
+        "原文与 docs/corpus.md 未写风向单位/基准；deg（度）为惯例候选，待审校。"
+      ]
+    },
+    {
+      "id": "A2",
+      "order": 17,
+      "lang": "en-US",
+      "group": "switch",
+      "text": "Cathay Three Eight Zero, Runway Zero Niner Left, cleared to land, wind One Eight Zero at One Zero knots.",
+      "subtitle": "Cathay 380 / 09L / cleared to land / wind 180 at 10 kt",
+      "callsign": {
+        "display": "Cathay 380",
+        "spoken": "Cathay Three Eight Zero",
+        "airline": {
+          "display": "Cathay",
+          "spoken": "Cathay",
+          "cross_language_equivalent": null
+        },
+        "number": {
+          "display": "380",
+          "spoken": "Three Eight Zero",
+          "digit_by_digit": true,
+          "leading_zero": false
+        },
+        "pending": false
+      },
+      "fields": {
+        "runway": {
+          "display": "09L",
+          "spoken": "Runway Zero Niner Left",
+          "number_display": "09",
+          "number_spoken": "Zero Niner",
+          "side": "L",
+          "side_spoken": "Left",
+          "side_meaning": "left",
+          "leading_zero": true,
+          "pending": false
+        },
+        "frequency": null,
+        "altitude": null,
+        "wind": {
+          "spoken": "wind One Eight Zero at One Zero knots",
+          "display": "wind 180 at 10 kt",
+          "direction": {
+            "display": "180",
+            "spoken": "One Eight Zero",
+            "unit": "deg",
+            "unit_source": "convention_candidate",
+            "unit_pending": true,
+            "unit_note": "原文与 docs/corpus.md 未写风向单位/基准；deg（度）为惯例候选，待审校。",
+            "pending": true
+          },
+          "speed": {
+            "display": "10",
+            "spoken": "One Zero",
+            "unit": "kt",
+            "unit_spoken": "knots",
+            "pending": false
+          },
+          "pending": true
+        },
+        "taxiways": null
+      },
+      "action_sequence": [
+        {
+          "order": 1,
+          "type": "landing_clearance",
+          "label_zh": "落地许可",
+          "display": "cleared to land",
+          "spoken": "cleared to land",
+          "direction": null,
+          "value": null,
+          "unit": null,
+          "params": {
+            "runway": "09L"
+          },
+          "pending": false,
+          "notes": []
+        }
+      ],
+      "key_facts": [
+        {
+          "field": "callsign",
+          "label_zh": "呼号",
+          "subtitle": "Cathay 380",
+          "spoken": "Cathay Three Eight Zero",
+          "pending": false
+        },
+        {
+          "field": "runway",
+          "label_zh": "跑道（含左右后缀）",
+          "subtitle": "09L",
+          "spoken": "Runway Zero Niner Left",
+          "pending": false
+        },
+        {
+          "field": "landing_clearance",
+          "label_zh": "落地许可",
+          "subtitle": "cleared to land",
+          "spoken": "cleared to land",
+          "pending": false
+        },
+        {
+          "field": "wind",
+          "label_zh": "地面风（风向+风速单位）",
+          "subtitle": "wind 180 at 10 kt",
+          "spoken": "wind One Eight Zero at One Zero knots",
+          "pending": true
+        }
+      ],
+      "number_readings": [
+        {
+          "role": "callsign",
+          "display": "380",
+          "spoken": "Three Eight Zero",
+          "leading_zero": false,
+          "pending": false,
+          "note": "逐位读；无前导零。"
+        },
+        {
+          "role": "runway",
+          "display": "09",
+          "spoken": "Zero Niner",
+          "leading_zero": true,
+          "pending": false,
+          "note": "跑道号两位；首位 0 读 Zero；9 读 Niner；后缀 L 读 Left。",
+          "leading_zero_digit": "0",
+          "leading_zero_spoken": "Zero"
+        },
+        {
+          "role": "wind_direction",
+          "display": "180",
+          "spoken": "One Eight Zero",
+          "leading_zero": false,
+          "pending": false,
+          "note": "风向；单位/基准按惯例候选为度（待审校）。"
+        },
+        {
+          "role": "wind_speed",
+          "display": "10 kt",
+          "spoken": "One Zero knots",
+          "leading_zero": false,
+          "pending": false,
+          "note": "原文逐位读 One Zero（不是 ten）；单位 knots（节）。"
+        }
+      ],
+      "leading_zero_map": [
+        {
+          "role": "runway",
+          "display": "09",
+          "spoken": "Zero Niner",
+          "leading_zero_digit": "0",
+          "leading_zero_spoken": "Zero",
+          "note": "字幕保留两位 09；首位 0 读作 Zero。"
+        }
+      ],
+      "review_status": "filled_from_source_pending_review",
+      "documented_expected": null,
+      "pending": true,
+      "pending_fields": [
+        "wind.direction.unit"
+      ],
+      "pending_notes": [
+        "docs/corpus.md 第52行：全表筛错前还需要补齐其余样句的字段答案；本条字段答案按原文补齐，尚未经人工审校。",
+        "原文与 docs/corpus.md 未写风向单位/基准；deg（度）为惯例候选，待审校。"
+      ]
+    },
+    {
+      "id": "A3",
+      "order": 18,
+      "lang": "zh-CN",
+      "group": "switch",
+      "text": "川航八六三三，复飞，爬升保持高度幺两洞洞米。",
+      "subtitle": "川航 8633 / 复飞 / 爬升保持 1200 米",
+      "callsign": {
+        "display": "川航 8633",
+        "spoken": "川航八六三三",
+        "airline": {
+          "display": "川航",
+          "spoken": "川航",
+          "cross_language_equivalent": null
+        },
+        "number": {
+          "display": "8633",
+          "spoken": "八六三三",
+          "digit_by_digit": true,
+          "leading_zero": false
+        },
+        "pending": false
+      },
+      "fields": {
+        "runway": null,
+        "frequency": null,
+        "altitude": {
+          "display": "1200 米",
+          "spoken": "幺两洞洞米",
+          "value": 1200,
+          "unit": "m",
+          "unit_spoken": "米",
+          "unit_source": "explicit_in_text",
+          "pending": true,
+          "pending_note": "docs/corpus.md 第52行明确 A3 的“幺两洞洞米”读法待确认；数值 1200 与单位 米 按原文记录，不把该口语形式当作冻结读法。"
+        },
+        "wind": null,
+        "taxiways": null
+      },
+      "action_sequence": [
+        {
+          "order": 1,
+          "type": "go_around",
+          "label_zh": "复飞",
+          "display": "复飞",
+          "spoken": "复飞",
+          "direction": null,
+          "value": null,
+          "unit": null,
+          "params": {},
+          "pending": false,
+          "notes": []
+        },
+        {
+          "order": 2,
+          "type": "climb_and_maintain",
+          "label_zh": "爬升并保持",
+          "display": "爬升保持 1200 米",
+          "spoken": "爬升保持高度幺两洞洞米",
+          "direction": null,
+          "value": 1200,
+          "unit": "m",
+          "params": {
+            "altitude_value": 1200,
+            "altitude_unit": "m"
+          },
+          "pending": true,
+          "notes": [
+            "docs/corpus.md 第52行明确 A3 的“幺两洞洞米”读法待确认；数值 1200 与单位 米 按原文记录，不把该口语形式当作冻结读法。"
+          ],
+          "unit_pending": false,
+          "unit_source": "explicit_in_text"
+        }
+      ],
+      "key_facts": [
+        {
+          "field": "callsign",
+          "label_zh": "呼号",
+          "subtitle": "川航 8633",
+          "spoken": "川航八六三三",
+          "pending": false
+        },
+        {
+          "field": "go_around",
+          "label_zh": "复飞",
+          "subtitle": "复飞",
+          "spoken": "复飞",
+          "pending": false
+        },
+        {
+          "field": "climb_and_maintain",
+          "label_zh": "爬升并保持（高度读法待定）",
+          "subtitle": "爬升保持 1200 米",
+          "spoken": "爬升保持高度幺两洞洞米",
+          "pending": true
+        }
+      ],
+      "number_readings": [
+        {
+          "role": "callsign",
+          "display": "8633",
+          "spoken": "八六三三",
+          "leading_zero": false,
+          "pending": false,
+          "note": "逐位读；无前导零。"
+        },
+        {
+          "role": "altitude",
+          "display": "1200 米",
+          "spoken": "幺两洞洞米",
+          "leading_zero": false,
+          "pending": true,
+          "note": "“幺两洞洞米”读法待确认（docs/corpus.md 第52行）；1200 的两位 0 在中间，按原文读“洞洞”，不是前导零。"
+        }
+      ],
+      "leading_zero_map": [],
+      "review_status": "documented_expected_content",
+      "documented_expected": {
+        "table_row": "A3",
+        "expected": "川航 8633 / 复飞 / 爬升保持 1200 米",
+        "special_check": "紧急动作独立可辨，高度与单位完整"
+      },
+      "pending": true,
+      "pending_fields": [
+        "altitude.reading"
+      ],
+      "pending_notes": [
+        "docs/corpus.md 六句听辨答案给出预期听清内容；全套仍为待审校初稿，未冻结人工结论。",
+        "docs/corpus.md 第52行明确 A3 的“幺两洞洞米”读法待确认；数值 1200 与单位 米 按原文记录，不把该口语形式当作冻结读法。"
+      ]
+    },
+    {
+      "id": "A4",
+      "order": 19,
+      "lang": "en-US",
+      "group": "switch",
+      "text": "Singapore Eight Three Two, go around, climb and maintain four thousand feet.",
+      "subtitle": "Singapore 832 / go around / climb and maintain 4000 ft",
+      "callsign": {
+        "display": "Singapore 832",
+        "spoken": "Singapore Eight Three Two",
+        "airline": {
+          "display": "Singapore",
+          "spoken": "Singapore",
+          "cross_language_equivalent": null
+        },
+        "number": {
+          "display": "832",
+          "spoken": "Eight Three Two",
+          "digit_by_digit": true,
+          "leading_zero": false
+        },
+        "pending": false
+      },
+      "fields": {
+        "runway": null,
+        "frequency": null,
+        "altitude": {
+          "display": "4000 ft",
+          "spoken": "four thousand feet",
+          "value": 4000,
+          "unit": "ft",
+          "unit_spoken": "feet",
+          "unit_source": "explicit_in_text",
+          "pending": false
+        },
+        "wind": null,
+        "taxiways": null
+      },
+      "action_sequence": [
+        {
+          "order": 1,
+          "type": "go_around",
+          "label_zh": "复飞",
+          "display": "go around",
+          "spoken": "go around",
+          "direction": null,
+          "value": null,
+          "unit": null,
+          "params": {},
+          "pending": false,
+          "notes": []
+        },
+        {
+          "order": 2,
+          "type": "climb_and_maintain",
+          "label_zh": "爬升并保持",
+          "display": "climb and maintain 4000 ft",
+          "spoken": "climb and maintain four thousand feet",
+          "direction": null,
+          "value": 4000,
+          "unit": "ft",
+          "params": {
+            "altitude_value": 4000,
+            "altitude_unit": "ft"
+          },
+          "pending": false,
+          "notes": [],
+          "unit_pending": false,
+          "unit_source": "explicit_in_text"
+        }
+      ],
+      "key_facts": [
+        {
+          "field": "callsign",
+          "label_zh": "呼号",
+          "subtitle": "Singapore 832",
+          "spoken": "Singapore Eight Three Two",
+          "pending": false
+        },
+        {
+          "field": "go_around",
+          "label_zh": "复飞",
+          "subtitle": "go around",
+          "spoken": "go around",
+          "pending": false
+        },
+        {
+          "field": "climb_and_maintain",
+          "label_zh": "爬升并保持（数值+单位）",
+          "subtitle": "climb and maintain 4000 ft",
+          "spoken": "climb and maintain four thousand feet",
+          "pending": false
+        }
+      ],
+      "number_readings": [
+        {
+          "role": "callsign",
+          "display": "832",
+          "spoken": "Eight Three Two",
+          "leading_zero": false,
+          "pending": false,
+          "note": "逐位读；无前导零。"
+        },
+        {
+          "role": "altitude",
+          "display": "4000 ft",
+          "spoken": "four thousand feet",
+          "leading_zero": false,
+          "pending": false,
+          "note": "数值 4000，单位 feet（英尺）；原文为整千读法。"
+        }
+      ],
+      "leading_zero_map": [],
+      "review_status": "filled_from_source_pending_review",
+      "documented_expected": null,
+      "pending": true,
+      "pending_fields": [],
+      "pending_notes": [
+        "docs/corpus.md 第52行：全表筛错前还需要补齐其余样句的字段答案；本条字段答案按原文补齐，尚未经人工审校。"
+      ]
+    },
+    {
+      "id": "A5",
+      "order": 20,
+      "lang": "zh-CN",
+      "group": "switch",
+      "text": "国航幺两三四，跑道洞九右，可以落地。",
+      "subtitle": "国航 1234 / 09R / 可以落地",
+      "callsign": {
+        "display": "国航 1234",
+        "spoken": "国航幺两三四",
+        "airline": {
+          "display": "国航",
+          "spoken": "国航",
+          "cross_language_equivalent": "Air China（见 E1/E4）"
+        },
+        "number": {
+          "display": "1234",
+          "spoken": "幺两三四",
+          "digit_by_digit": true,
+          "leading_zero": false
+        },
+        "pending": false
+      },
+      "fields": {
+        "runway": {
+          "display": "09R",
+          "spoken": "跑道洞九右",
+          "number_display": "09",
+          "number_spoken": "洞九",
+          "side": "R",
+          "side_spoken": "右",
+          "side_meaning": "right",
+          "leading_zero": true,
+          "pending": false
+        },
+        "frequency": null,
+        "altitude": null,
+        "wind": null,
+        "taxiways": null
+      },
+      "action_sequence": [
+        {
+          "order": 1,
+          "type": "landing_clearance",
+          "label_zh": "落地许可",
+          "display": "可以落地",
+          "spoken": "可以落地",
+          "direction": null,
+          "value": null,
+          "unit": null,
+          "params": {
+            "runway": "09R"
+          },
+          "pending": false,
+          "notes": []
+        }
+      ],
+      "key_facts": [
+        {
+          "field": "callsign",
+          "label_zh": "呼号",
+          "subtitle": "国航 1234",
+          "spoken": "国航幺两三四",
+          "pending": false
+        },
+        {
+          "field": "runway",
+          "label_zh": "跑道（含左右后缀）",
+          "subtitle": "09R",
+          "spoken": "跑道洞九右",
+          "pending": false
+        },
+        {
+          "field": "landing_clearance",
+          "label_zh": "落地许可",
+          "subtitle": "可以落地",
+          "spoken": "可以落地",
+          "pending": false
+        }
+      ],
+      "number_readings": [
+        {
+          "role": "callsign",
+          "display": "1234",
+          "spoken": "幺两三四",
+          "leading_zero": false,
+          "pending": false,
+          "note": "逐位读；无前导零。"
+        },
+        {
+          "role": "runway",
+          "display": "09",
+          "spoken": "洞九",
+          "leading_zero": true,
+          "pending": false,
+          "note": "跑道号两位；首位 0 保留读“洞”；后缀 R 读“右”。",
+          "leading_zero_digit": "0",
+          "leading_zero_spoken": "洞"
+        }
+      ],
+      "leading_zero_map": [
+        {
+          "role": "runway",
+          "display": "09",
+          "spoken": "洞九",
+          "leading_zero_digit": "0",
+          "leading_zero_spoken": "洞",
+          "note": "字幕保留两位 09；首位 0 读作“洞”。"
+        }
+      ],
+      "review_status": "filled_from_source_pending_review",
+      "documented_expected": null,
+      "pending": true,
+      "pending_fields": [],
+      "pending_notes": [
+        "docs/corpus.md 第52行：全表筛错前还需要补齐其余样句的字段答案；本条字段答案按原文补齐，尚未经人工审校。"
+      ]
+    }
+  ]
+}

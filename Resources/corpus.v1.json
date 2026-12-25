@@ -1,0 +1,167 @@
+{
+  "version": "corpus-v1",
+  "source": "docs/corpus.md",
+  "source_sha256": "7cc40d19942692c96bbd5d642cc11cc8cbd72631c9f79c73df9f9ccc942138c1",
+  "entries": [
+    {
+      "id": "Z1",
+      "text": "国航幺两三四，跑道洞九左，可以起飞。",
+      "lang": "zh-CN",
+      "group": "short-zh",
+      "order": 1
+    },
+    {
+      "id": "Z2",
+      "text": "东航两三拐八，保持高度三千米。",
+      "lang": "zh-CN",
+      "group": "short-zh",
+      "order": 2
+    },
+    {
+      "id": "Z3",
+      "text": "南航六六洞洞，右转航向两拐洞。",
+      "lang": "zh-CN",
+      "group": "short-zh",
+      "order": 3
+    },
+    {
+      "id": "Z4",
+      "text": "国航洞幺拐，跑道洞九右外等待。",
+      "lang": "zh-CN",
+      "group": "short-zh",
+      "order": 4
+    },
+    {
+      "id": "Z5",
+      "text": "东航两三拐八，联系塔台幺幺八点幺。",
+      "lang": "zh-CN",
+      "group": "short-zh",
+      "order": 5
+    },
+    {
+      "id": "E1",
+      "text": "Air China One Two Three Four, Runway Zero Niner Left, cleared for takeoff.",
+      "lang": "en-US",
+      "group": "short-en",
+      "order": 6
+    },
+    {
+      "id": "E2",
+      "text": "Lufthansa Seven Two Zero, climb and maintain Flight Level Three One Zero.",
+      "lang": "en-US",
+      "group": "short-en",
+      "order": 7
+    },
+    {
+      "id": "E3",
+      "text": "United Eight Five Niner, turn right heading Two Seven Zero.",
+      "lang": "en-US",
+      "group": "short-en",
+      "order": 8
+    },
+    {
+      "id": "E4",
+      "text": "Air China Zero One Seven, hold short of Runway Zero Niner Right.",
+      "lang": "en-US",
+      "group": "short-en",
+      "order": 9
+    },
+    {
+      "id": "E5",
+      "text": "China Eastern Two Three Seven Eight, contact Tower One One Eight Decimal One.",
+      "lang": "en-US",
+      "group": "short-en",
+      "order": 10
+    },
+    {
+      "id": "C1",
+      "text": "国航幺两三四，滑行至跑道两拐右外等待，联系塔台幺幺八点幺。",
+      "lang": "zh-CN",
+      "group": "compound-zh",
+      "order": 11
+    },
+    {
+      "id": "C2",
+      "text": "Speedbird One Six Niner, taxi to holding point Runway Two Seven Right via Alpha Bravo, contact Tower One One Eight Decimal One.",
+      "lang": "en-US",
+      "group": "compound-en",
+      "order": 12
+    },
+    {
+      "id": "C3",
+      "text": "南航六六洞洞，左转航向洞九洞，保持高度三千米，联系进近幺两四点五。",
+      "lang": "zh-CN",
+      "group": "compound-zh",
+      "order": 13
+    },
+    {
+      "id": "C4",
+      "text": "United Eight Five Niner, turn left heading Zero Niner Zero, descend and maintain three thousand feet.",
+      "lang": "en-US",
+      "group": "compound-en",
+      "order": 14
+    },
+    {
+      "id": "C5",
+      "text": "Cathay Three Eight Zero, hold short of Runway Two Seven Left, contact Tower One One Eight Decimal One.",
+      "lang": "en-US",
+      "group": "compound-en",
+      "order": 15
+    },
+    {
+      "id": "A1",
+      "text": "海航拐三两幺，跑道洞九左，可以落地，地面风幺八洞，五米每秒。",
+      "lang": "zh-CN",
+      "group": "switch",
+      "order": 16
+    },
+    {
+      "id": "A2",
+      "text": "Cathay Three Eight Zero, Runway Zero Niner Left, cleared to land, wind One Eight Zero at One Zero knots.",
+      "lang": "en-US",
+      "group": "switch",
+      "order": 17
+    },
+    {
+      "id": "A3",
+      "text": "川航八六三三，复飞，爬升保持高度幺两洞洞米。",
+      "lang": "zh-CN",
+      "group": "switch",
+      "order": 18
+    },
+    {
+      "id": "A4",
+      "text": "Singapore Eight Three Two, go around, climb and maintain four thousand feet.",
+      "lang": "en-US",
+      "group": "switch",
+      "order": 19
+    },
+    {
+      "id": "A5",
+      "text": "国航幺两三四，跑道洞九右，可以落地。",
+      "lang": "zh-CN",
+      "group": "switch",
+      "order": 20
+    }
+  ],
+  "prescreen": [
+    "Z1",
+    "E1",
+    "Z4",
+    "E4",
+    "C1",
+    "A3"
+  ],
+  "alternatingOrder": [
+    "A1",
+    "A2",
+    "A3",
+    "A4",
+    "A5",
+    "E1",
+    "Z4",
+    "E4",
+    "Z5",
+    "E5"
+  ]
+}
