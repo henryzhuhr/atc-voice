@@ -52,6 +52,7 @@ let package = Package(
       name: "VoiceDemo",
       dependencies: [
         "VoiceBench",
+        "BackendCoreAI",
         "BackendMLX",
         .product(name: "MLXAudioTTS", package: "mlx-audio-swift"),
         .product(name: "MLXAudioCore", package: "mlx-audio-swift"),

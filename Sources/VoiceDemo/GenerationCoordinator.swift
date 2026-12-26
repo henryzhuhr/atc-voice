@@ -1,3 +1,4 @@
+import BackendCoreAI
 import BackendMLX
 import Darwin
 import Foundation
@@ -66,6 +67,8 @@ enum LoadedModel: @unchecked Sendable {
   case mlxFast(MLXSpeechBackend)
   case generic(any SpeechGenerationModel, sampleRate: Int)
   case kokoroONNX(KokoroONNXWorker)
+  case kokoroCoreAI(CoreAIKokoroBackend)
+  case cosyVoiceCoreAI(CoreAICosyVoiceBackend)
 
   var sampleRate: Int {
     switch self {
@@ -75,6 +78,10 @@ enum LoadedModel: @unchecked Sendable {
       return sr
     case .kokoroONNX(let worker):
       return worker.sampleRate
+    case .kokoroCoreAI(let backend):
+      return backend.sampleRate
+    case .cosyVoiceCoreAI(let backend):
+      return backend.sampleRate
     }
   }
 }
@@ -124,6 +131,18 @@ actor GenerationCoordinator {
 
     let loaded: LoadedModel
     switch spec.id {
+    case "kokoro-coreai":
+      let backend = try await CoreAIKokoroBackend(preference: .cpu)
+      loaded = .kokoroCoreAI(backend)
+
+    case "cosyvoice2-coreai":
+      let backend = try await CoreAICosyVoiceBackend(version: .v2, preference: .auto)
+      loaded = .cosyVoiceCoreAI(backend)
+
+    case "cosyvoice3-coreai":
+      let backend = try await CoreAICosyVoiceBackend(version: .v3, preference: .auto)
+      loaded = .cosyVoiceCoreAI(backend)
+
     case "kokoro-onnx":
       let worker = try KokoroONNXWorker()
       loaded = .kokoroONNX(worker)
@@ -172,7 +191,13 @@ actor GenerationCoordinator {
           ])
       }
       let tp: TextProcessor? = (spec.id == "kokoro-82m") ? KokoroLexiconTextProcessor.shared : nil
-      let m = try await TTS.loadModel(modelRepo: localPath, textProcessor: tp)
+      let m: any SpeechGenerationModel
+      if spec.id == "omnivoice" {
+        try Self.stageLocalRepoForHubCache(localDir: localPath, repoID: spec.repo)
+        m = try await OmniVoiceModel.fromPretrained(spec.repo)
+      } else {
+        m = try await TTS.loadModel(modelRepo: localPath, textProcessor: tp)
+      }
       loaded = .generic(m, sampleRate: m.sampleRate)
     }
 
@@ -187,13 +212,62 @@ actor GenerationCoordinator {
     return (loaded.sampleRate, loadMs)
   }
 
+  private static func stageLocalRepoForHubCache(localDir: String, repoID: String) throws {
+    let fm = FileManager.default
+    let srcRoot = URL(fileURLWithPath: localDir).standardizedFileURL
+    let cacheDir = fm.homeDirectoryForCurrentUser
+      .appendingPathComponent(".cache/huggingface/hub/mlx-audio")
+      .appendingPathComponent(repoID.replacingOccurrences(of: "/", with: "_"))
+    try fm.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+
+    guard
+      let enumerator = fm.enumerator(
+        at: srcRoot,
+        includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+        options: [.skipsHiddenFiles]
+      )
+    else {
+      return
+    }
+
+    var manifestFiles: [[String: Any]] = []
+    let rootPath = srcRoot.path.hasSuffix("/") ? srcRoot.path : srcRoot.path + "/"
+    for case let fileURL as URL in enumerator {
+      let vals = try fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+      guard vals.isRegularFile == true, let size = vals.fileSize else { continue }
+      let filePath = fileURL.standardizedFileURL.path
+      guard filePath.hasPrefix(rootPath) else { continue }
+      let relPath = String(filePath.dropFirst(rootPath.count))
+      let dstURL = cacheDir.appendingPathComponent(relPath)
+      try fm.createDirectory(
+        at: dstURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+      let dstSize = (try? dstURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
+      if dstSize != size {
+        try? fm.removeItem(at: dstURL)
+        do {
+          try fm.linkItem(at: fileURL, to: dstURL)
+        } catch {
+          try fm.copyItem(at: fileURL, to: dstURL)
+        }
+      }
+      manifestFiles.append(["rfilename": relPath, "size": size])
+    }
+
+    let manifest: [String: Any] = ["revision": "local", "files": manifestFiles]
+    let data = try JSONSerialization.data(withJSONObject: manifest, options: [.sortedKeys])
+    try data.write(to: cacheDir.appendingPathComponent(".mlx-audio-snapshot.json"), options: .atomic)
+  }
+
   private func performWarmup(loaded: LoadedModel, spec: ModelSpec, voice: String) async {
     log("warming up '\(spec.id)'...")
     switch loaded {
     case .mlxFast(let backend):
       let req = Request(id: "warmup", lang: "zh-CN", text: "国航幺两三四，可以起飞。", seed: 42, stream: true)
       try? await backend.generate(req, speakerOverride: voice, instructionOverride: nil) { _, _ in }
-    case .kokoroONNX, .generic:
+    case .kokoroCoreAI(let backend):
+      _ = try? await backend.synthesize(text: "收到。", voice: "zm_yunxi")
+    case .kokoroONNX, .cosyVoiceCoreAI, .generic:
       break
     }
     log("warmup complete")
@@ -293,6 +367,45 @@ actor GenerationCoordinator {
             state.recordChunk(samples: samples.count, elapsedMs: ms)
           }
 
+        case .kokoroCoreAI(let backend):
+          if stream {
+            _ = try await backend.synthesizeStream(text: text, voice: effectiveVoice) { chunk, _ in
+              guard !state.isAborted, !chunk.isEmpty else { return false }
+              let ms = Double(DispatchTime.now().uptimeNanoseconds &- start) / 1_000_000.0
+              if !writeChunk(fd: fd, samples: chunk) {
+                state.markAborted()
+                return false
+              }
+              state.recordChunk(samples: chunk.count, elapsedMs: ms)
+              return true
+            }
+          } else {
+            var stitched: [Float] = []
+            _ = try await backend.synthesizeStream(text: text, voice: effectiveVoice) { chunk, _ in
+              stitched.append(contentsOf: chunk)
+              return !state.isAborted
+            }
+            if !stitched.isEmpty && !state.isAborted {
+              let ms = Double(DispatchTime.now().uptimeNanoseconds &- start) / 1_000_000.0
+              if writeChunk(fd: fd, samples: stitched) {
+                state.recordChunk(samples: stitched.count, elapsedMs: ms)
+              } else {
+                state.markAborted()
+              }
+            }
+          }
+
+        case .cosyVoiceCoreAI(let backend):
+          let (samples, _) = try await backend.synthesize(text: text, voice: effectiveVoice, seed: seed)
+          if !samples.isEmpty && !state.isAborted {
+            let ms = Double(DispatchTime.now().uptimeNanoseconds &- start) / 1_000_000.0
+            if writeChunk(fd: fd, samples: samples) {
+              state.recordChunk(samples: samples.count, elapsedMs: ms)
+            } else {
+              state.markAborted()
+            }
+          }
+
         case .kokoroONNX(let worker):
           let samples = try worker.synthesize(text: text, voice: effectiveVoice)
           if !samples.isEmpty && !state.isAborted {
@@ -309,6 +422,7 @@ actor GenerationCoordinator {
           var genText = text
           var genVoice: String? = effectiveVoice
           var genLang: String? = nil
+          var genRefAudio: MaterializedArray? = nil
           var params = model.defaultGenerationParameters
           params.seed = seed
           var effectiveSI = si
@@ -340,8 +454,12 @@ actor GenerationCoordinator {
             genVoice = nil
             params.maxTokens = 250
           } else if spec.id == "chatterbox" {
+            let refURL = URL(
+              fileURLWithPath: ".local/demo-models/chatterbox-refs/\(effectiveVoice).wav")
+            let (_, refArr) = try loadAudioArray(from: refURL, sampleRate: model.sampleRate)
+            genRefAudio = refArr
             genVoice = nil
-            genLang = (lang == "zh-CN") ? "zh" : "en"
+            genLang = "en"
           } else if spec.id == "orpheus" {
             genVoice = effectiveVoice
             genLang = nil
@@ -351,7 +469,7 @@ actor GenerationCoordinator {
             let audioStream = model.generateStream(
               text: genText,
               voice: genVoice,
-              refAudio: nil,
+              refAudio: genRefAudio,
               refText: nil,
               language: genLang,
               generationParameters: params,
@@ -375,7 +493,7 @@ actor GenerationCoordinator {
             let arr = try await model.generate(
               text: genText,
               voice: genVoice,
-              refAudio: nil,
+              refAudio: genRefAudio,
               refText: nil,
               language: genLang,
               generationParameters: params

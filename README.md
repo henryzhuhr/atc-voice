@@ -2,7 +2,7 @@
 
 为单机空管游戏设计中英双语语音。同一位管制员切换语言后，玩家仍要听清呼号、跑道方向和等待指令。游戏撤销许可后，旧语音不能重新响起。
 
-**目前已有 [Swift 包定义](Package.swift)和[推理后端接口](Sources/VoiceBench/Backend.swift)。** 测量入口和后端尚未完成，暂无可运行的基准程序或正式成绩。首轮面向 Apple Silicon Mac，iOS 只考虑将来复用推理核心。
+**已完成 Apple Core AI（`macOS 27+ / iOS 27+`）端侧推理链路与本地 12 模型离线演示工作台。** 详细进度、实测成绩、复现命令与交接清单见 [Apple Core AI 迁移与交接说明](docs/coreai-migration.md)。
 
 ## 先验证两件事
 

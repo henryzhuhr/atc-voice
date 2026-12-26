@@ -35,12 +35,20 @@ def list_repo_files(repo: str):
 
 
 def download_range(url: str, start: int, end: int, part_path: Path, offset: int):
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Range": f"bytes={start}-{end}"})
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        data = resp.read()
-    with open(part_path, "r+b") as f:
-        f.seek(offset)
-        f.write(data)
+    last_err = None
+    for attempt in range(5):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": UA, "Range": f"bytes={start}-{end}"})
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                data = resp.read()
+            with open(part_path, "r+b") as f:
+                f.seek(offset)
+                f.write(data)
+            return
+        except Exception as e:
+            last_err = e
+            time.sleep(1.5 * (attempt + 1))
+    raise last_err
 
 
 def download_file(repo: str, rel_path: str, size: int, dest_root: Path):

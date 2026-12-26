@@ -23,7 +23,7 @@ struct ModelSpec {
   var isDownloaded: Bool {
     guard let localDir else { return true }
     let fm = FileManager.default
-    if localDir.hasSuffix(".onnx") {
+    if localDir.hasSuffix(".onnx") || localDir.hasSuffix(".aimodel") {
       return fm.fileExists(atPath: localDir)
     }
     guard let items = try? fm.contentsOfDirectory(atPath: localDir) else { return false }
@@ -81,6 +81,64 @@ let modelCatalog: [ModelSpec] = [
       VoiceOption(id: "am_adam", label: "am_adam · 美式男声 Adam", lang: "en-US"),
       VoiceOption(id: "am_onyx", label: "am_onyx · 美式男声 Onyx", lang: "en-US"),
       VoiceOption(id: "am_puck", label: "am_puck · 美式男声 Puck", lang: "en-US"),
+      VoiceOption(id: "af_heart", label: "af_heart · 美式女声 Heart", lang: "en-US"),
+      VoiceOption(id: "af_bella", label: "af_bella · 美式女声 Bella", lang: "en-US"),
+      VoiceOption(id: "bm_george", label: "bm_george · 英式男声 George", lang: "en-US"),
+      VoiceOption(id: "bf_emma", label: "bf_emma · 英式女声 Emma", lang: "en-US"),
+    ]
+  ),
+  ModelSpec(
+    id: "cosyvoice2-coreai",
+    name: "CosyVoice 2 0.5B (Apple Core AI · 中英自然音色)",
+    badge: "24kHz · Core AI 原生 (auto) · RTF 0.64",
+    repo: "FunAudioLLM/CosyVoice2-0.5B",
+    localDir: ".local/coreai/cosyvoice2/hift.aimodel",
+    sampleRate: 24000,
+    supportsStyle: false,
+    stylePlaceholder: "",
+    defaultVoice: "zh_male",
+    voices: [
+      VoiceOption(id: "zh_male", label: "zh_male · 中文参考男声 云希", lang: "zh-CN"),
+      VoiceOption(id: "zh_female", label: "zh_female · 中文参考女声 晓晓", lang: "zh-CN"),
+      VoiceOption(id: "en_male", label: "en_male · 美式参考男声 Michael", lang: "en-US"),
+    ]
+  ),
+  ModelSpec(
+    id: "cosyvoice3-coreai",
+    name: "Fun-CosyVoice 3 0.5B (Apple Core AI · DiT)",
+    badge: "24kHz · Core AI 原生 (auto) · RTF 1.62",
+    repo: "FunAudioLLM/Fun-CosyVoice3-0.5B-2512",
+    localDir: ".local/coreai/cosyvoice3/hift.aimodel",
+    sampleRate: 24000,
+    supportsStyle: false,
+    stylePlaceholder: "",
+    defaultVoice: "zh_male",
+    voices: [
+      VoiceOption(id: "zh_male", label: "zh_male · 中文参考男声 云希", lang: "zh-CN"),
+      VoiceOption(id: "zh_female", label: "zh_female · 中文参考女声 晓晓", lang: "zh-CN"),
+      VoiceOption(id: "en_male", label: "en_male · 美式参考男声 Michael", lang: "en-US"),
+    ]
+  ),
+  ModelSpec(
+    id: "kokoro-coreai",
+    name: "Kokoro 82M (Apple Core AI · CPU/AMX 极速)",
+    badge: "24kHz · Core AI (CPU/AMX) · 按句准流式 · RTF 0.07",
+    repo: "apple-coreai/kokoro-82m",
+    localDir: ".local/coreai/kokoro_decoder.aimodel",
+    sampleRate: 24000,
+    supportsStyle: false,
+    stylePlaceholder: "",
+    defaultVoice: "zm_yunxi",
+    voices: [
+      VoiceOption(id: "zm_yunxi", label: "zm_yunxi · 中文男声 云希", lang: "zh-CN"),
+      VoiceOption(id: "zm_yunjian", label: "zm_yunjian · 中文男声 云健", lang: "zh-CN"),
+      VoiceOption(id: "zm_yunyang", label: "zm_yunyang · 中文男声 云扬", lang: "zh-CN"),
+      VoiceOption(id: "zf_xiaoxiao", label: "zf_xiaoxiao · 中文女声 晓晓", lang: "zh-CN"),
+      VoiceOption(id: "zf_xiaobei", label: "zf_xiaobei · 中文女声 晓北", lang: "zh-CN"),
+      VoiceOption(id: "zf_xiaoni", label: "zf_xiaoni · 中文女声 晓妮", lang: "zh-CN"),
+      VoiceOption(id: "am_michael", label: "am_michael · 美式男声 Michael", lang: "en-US"),
+      VoiceOption(id: "am_adam", label: "am_adam · 美式男声 Adam", lang: "en-US"),
+      VoiceOption(id: "am_onyx", label: "am_onyx · 美式男声 Onyx", lang: "en-US"),
       VoiceOption(id: "af_heart", label: "af_heart · 美式女声 Heart", lang: "en-US"),
       VoiceOption(id: "af_bella", label: "af_bella · 美式女声 Bella", lang: "en-US"),
       VoiceOption(id: "bm_george", label: "bm_george · 英式男声 George", lang: "en-US"),
@@ -166,16 +224,18 @@ let modelCatalog: [ModelSpec] = [
   ),
   ModelSpec(
     id: "chatterbox",
-    name: "Chatterbox TTS (fp16 · MIT · 多语种含中文)",
-    badge: "24kHz · 经典多语",
+    name: "Chatterbox TTS (fp16 · MIT · 英文零样本克隆)",
+    badge: "24kHz · 英文克隆 · 本地参考音",
     repo: "mlx-community/Chatterbox-TTS-fp16",
     localDir: ".local/demo-models/chatterbox-tts-fp16",
     sampleRate: 24000,
     supportsStyle: false,
     stylePlaceholder: "",
-    defaultVoice: "default",
+    defaultVoice: "en_male",
     voices: [
-      VoiceOption(id: "default", label: "默认声线 (default)", lang: "auto")
+      VoiceOption(id: "en_male", label: "en_male · 美式参考男声 (Michael)", lang: "en-US"),
+      VoiceOption(id: "en_british", label: "en_british · 英式参考男声 (George)", lang: "en-US"),
+      VoiceOption(id: "en_female", label: "en_female · 美式参考女声 (Heart)", lang: "en-US"),
     ]
   ),
   ModelSpec(
