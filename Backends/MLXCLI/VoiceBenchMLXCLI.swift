@@ -162,6 +162,9 @@ struct VoiceBenchMLXCLI {
       config.backendConfig[String(item[..<eq]).trimmingCharacters(in: .whitespacesAndNewlines)] =
         String(item[item.index(after: eq)...])
     }
+    if config.backendConfig["model"] == "kokoro", config.stream {
+      fail("MLX Kokoro supports whole sentences only. Remove --stream.", code: 2)
+    }
 
     let fm = FileManager.default
     let outURL = URL(fileURLWithPath: config.outputDir, isDirectory: true)
@@ -283,7 +286,7 @@ struct VoiceBenchMLXCLI {
         Data("warning: could not write pipeline-manifest.json: \(error)\n".utf8))
     }
     printJSON(manifest)
-    exit(allFailed > 0 ? 1 : 0)
+    exit(allFailed > 0 || (warmupSummary?.failed ?? 0) > 0 ? 1 : 0)
   }
 
   // MARK: - Argument parsing
@@ -351,7 +354,7 @@ struct VoiceBenchMLXCLI {
   static func printUsage() {
     print(
       """
-      voice-bench-mlx — ATC voice benchmark, native Swift MLX backend (Qwen3-TTS CustomVoice)
+      voice-bench-mlx — ATC voice benchmark, native Swift MLX backend (Qwen3-TTS, Kokoro)
 
       USAGE
         voice-bench-mlx [options]
@@ -394,7 +397,13 @@ struct VoiceBenchMLXCLI {
                                          timer (e.g. `/usr/bin/time -l`) for cold-start timing.
         Pipeline manifest is written to <out>/pipeline-manifest.json and printed to stdout.
 
-      MLX BACKEND SHORTCUTS (equivalent to --backend-config key=value)
+      KOKORO (whole sentences, 24 kHz, no silence trimming)
+        --backend-config model=kokoro    Select local Kokoro 82M instead of Qwen3-TTS
+        --model-path <dir>               Default: .local/demo-models/kokoro-82m-bf16
+        --voice <name>                   Local preset for both languages (default: zm_yunxi)
+        --backend-config pronunciation=<original|atc|sandhi>   Shared Kokoro lexicons (default: atc)
+
+      QWEN3-TTS SHORTCUTS (equivalent to --backend-config key=value)
         --model-path <dir>               Local model directory/snapshot (default: pinned HF cache snapshot)
         --model-id <repo>                Model repo id (default: mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-8bit)
         --model-revision <rev>           Model snapshot revision (default: pinned 049ef77fe8816b536193c0c25f9a214d17921282)
@@ -402,7 +411,7 @@ struct VoiceBenchMLXCLI {
         --voice <name[, instruction]>    CustomVoice speaker (default: Vivian); unsupported voices fail explicitly
         --streaming-interval <seconds>   Native stream decode interval (default: 0.16)
 
-      OTHER BACKEND-CONFIG KEYS
+      OTHER QWEN3-TTS BACKEND-CONFIG KEYS
         temperature (0.9), top_p (1.0), top_k (50), repetition_penalty (1.05), min_p (0.0), max_tokens (8192)
 
       EXAMPLES

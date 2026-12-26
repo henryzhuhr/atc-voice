@@ -132,7 +132,7 @@ actor GenerationCoordinator {
     let loaded: LoadedModel
     switch spec.id {
     case "kokoro-coreai":
-      let backend = try await CoreAIKokoroBackend(preference: .cpu)
+      let backend = try await CoreAIKokoroBackend(preference: .cpu, pronunciation: .atc)
       loaded = .kokoroCoreAI(backend)
 
     case "cosyvoice2-coreai":

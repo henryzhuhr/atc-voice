@@ -161,12 +161,17 @@ public enum CoreMLBackendFactory {
 ///   (it is appended to `collectedAudio` internally), so emitting it directly is incremental,
 ///   not cumulative. Sample count and a SHA-256 over the float bit patterns are compared with
 ///   the returned `SpeechResult` to prove no duplication/omission.
-public final class CoreMLSpeechBackend: SpeechBackend, @unchecked Sendable {
+public final class CoreMLSpeechBackend: SpeechBackend, BenchmarkDiagnostics, @unchecked Sendable {
   public let metadata: [String: String]
   private let config: CoreMLBackendConfiguration
   private let tts: RequestSeededTTSKit
   private var promptCaches: [String: TTSPromptCache]
   private let mutex = AsyncMutex()
+
+  public func encodeLastMeasurement() throws -> Data? {
+    guard let measurement = tts.lastMeasurement else { return nil }
+    return try JSONEncoder().encode(measurement)
+  }
 
   init(
     config: CoreMLBackendConfiguration, tts: RequestSeededTTSKit, metadata: [String: String],
@@ -181,8 +186,6 @@ public final class CoreMLSpeechBackend: SpeechBackend, @unchecked Sendable {
   public func generate(_ request: Request, emit: @escaping @Sendable ([Float], Int) -> Void)
     async throws
   {
-    try CoreMLRequestValidation.validate(request, voice: config.voice)
-    let ttsLanguage = try CoreMLRequestValidation.ttsKitLanguage(for: request.lang)
     let voice = config.voice
     let options = config.generationOptions
     let effectiveSeed = config.effectiveSeed(for: request)
@@ -190,8 +193,10 @@ public final class CoreMLSpeechBackend: SpeechBackend, @unchecked Sendable {
     let policy = config.promptCachePolicy
 
     try await mutex.withLock {
-      tts.setRequestSeed(effectiveSeed)
-      defer { tts.setRequestSeed(nil) }
+      tts.beginRequest(id: request.id, seed: effectiveSeed)
+      defer { tts.endRequest() }
+      try CoreMLRequestValidation.validate(request, voice: voice)
+      let ttsLanguage = try CoreMLRequestValidation.ttsKitLanguage(for: request.lang)
 
       // Select the TTSKit prompt cache for this request.
       switch policy {
@@ -289,6 +294,17 @@ public final class CoreMLSpeechBackend: SpeechBackend, @unchecked Sendable {
   private func validateResult(_ result: SpeechResult, request: Request, expectedSampleRate: Int)
     throws
   {
+    let loops = result.timings.totalDecodingLoops
+    guard let trace = tts.finishSampling(loops: loops), let frames = trace.codecFrames,
+      trace.eos != .unconfirmed
+    else {
+      throw CoreMLBackendError.protocolViolation(
+        "TTSKit codec-0 draws do not confirm the stop token for \(request.id) (loops=\(loops))")
+    }
+    guard trace.eos == .observed else {
+      throw CoreMLBackendError.generationFailed(
+        "TTSKit stopped without codec EOS for \(request.id) after \(frames) frames")
+    }
     let expected = "\(expectedSampleRate)"
     guard result.sampleRate == expectedSampleRate else {
       throw CoreMLBackendError.protocolViolation(
@@ -380,6 +396,7 @@ private func buildMetadata(
   let iso = ISO8601DateFormatter()
   var meta: [String: String] = [:]
   meta["backend"] = CoreMLBackendConstants.backendIdentifier
+  meta["delivery_mode"] = "native"
   meta["backend_adapter"] = "BackendCoreML"
   meta["adapter_version"] = CoreMLBackendConstants.adapterVersion
   meta["backend_name"] = CoreMLBackendConstants.backendName
@@ -439,6 +456,8 @@ private func buildMetadata(
   meta["generation.top_k"] = String(g.topK)
   meta["generation.repetition_penalty"] = String(g.repetitionPenalty)
   meta["generation.max_new_tokens"] = String(g.maxNewTokens)
+  meta["codec_eos_token_id"] = String(Qwen3TTSConstants.codecEOS)
+  meta["eos_verification"] = "observed final codec-0 draw, checked against decoding loop count"
   meta["generation.chunking_strategy"] = "none"
   meta["generation.concurrent_worker_count"] = String(g.concurrentWorkerCount)
   meta["generation.instruction"] = "none"

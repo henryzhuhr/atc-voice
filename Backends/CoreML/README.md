@@ -14,6 +14,7 @@ Core ML / ANE 路线的 Swift 后端正交适配：用 [TTSKit](https://github.c
 | --- | --- |
 | `Backends/CoreML/CoreMLBackendConfig.swift` | `--backend-config` 解析与严格校验、计算单元/解码器模式枚举、语言映射、`CoreMLBackendError` |
 | `Backends/CoreML/TTSKitRuntime.swift` | `RequestSeededTTSKit`（override `TTSKit.createTask` 让 `Request.seed` 逐请求生效）、`AsyncMutex`（串行化 generate） |
+| `Backends/CoreML/CoreMLCodecTrace.swift` | 记录 codec-0 末次采样，核对解码帧数与 EOS |
 | `Backends/CoreML/CoreMLModelStore.swift` | `--download-only`：TTSKit 下载权重 + 下载 Qwen tokenizer、revision marker、逐文件大小/SHA-256 回执、本地缓存校验（不联网） |
 | `Backends/CoreML/BackendCoreML.swift` | `CoreMLBackendFactory.make/download`、`CoreMLSpeechBackend`（stream=false/true 两条 emit 路径、流式摘要校验）、metadata |
 | `Backends/CoreMLCLI/main.swift` | 可执行入口 `voice-bench-coreml`：`run`（调用 `Benchmark.execute(CoreMLBackendFactory.make, config:)`；`--warmup-ids`/`--rounds` 经 `BackendHolder` 复用同一 backend）、`--download-only`、`--preload-only`、`seedcheck`、`summarize` |
@@ -233,8 +234,8 @@ python3 tools/coreml/verify_manifest.py --manifest results/screen/coreml/model-m
   以及 `fused` 模式图内 Gumbel 噪声 `gumbelNoise`（`Utilities/Sampling.swift`）。因此：
   1) 只在 init 设置 seed 无法逐请求改变；2) 即便只在 init 设置，每次 `generate` 还会 XOR 内部 taskCounter。
 - 适配：`RequestSeededTTSKit: TTSKit` override `open func createTask(progress:)`，用当前请求 seed 直接构造
-  `GreedyTokenSampler(seed: requestSeed)`（不 XOR）；`generate` 串行（`AsyncMutex`），进入前 `setRequestSeed`，
-  结束 `defer` 复位。`TTSKit.generate` 内部的 primary task、prompt-cache 构建 task 与（若分块）各 chunk task
+  `GreedyTokenSampler(seed: requestSeed)`（不 XOR）。`generate` 串行（`AsyncMutex`），`beginRequest` 设置 seed 并重置本句采样记录，
+  结束用 `defer` 清空 seed。`TTSKit.generate` 内部的 primary task、prompt-cache 构建 task 与（若分块）各 chunk task
   都走该 override，所以同一请求内所有随机抽取用同一 `Request.seed`。
 - 验证：`seedcheck` 同进程同句同 seed 两次 → `audio_sha256` 逐位相同；不同 seed → 不同。结果见 §7 与
   `results/screen/coreml/seedcheck-0.6b-vivian/`。`backendConfig.seed` 仅作为 `Request.seed==0` 的默认值，不覆盖
@@ -298,10 +299,28 @@ python3 tools/coreml/verify_manifest.py --manifest results/screen/coreml/model-m
   harness 侧超时记为 `timeout` 并停止后续句子；空输出记为 `empty`；均不会写成 `ok`。
 - 不支持的参数/配置以 `CoreMLBackendError[...]` 前缀进入逐句 CSV `error` 列，便于复查。
 
+### 5.7 截断与 EOS 校验
+
+从 `adapter_version=2` 起，流式与整句共用结束校验。TTSKit `65e902c` 的
+`Qwen3GenerateTask.runGenerationLoop` 在循环前采样一次 codec-0，此后每帧再采样一次。
+最后一次采样就是循环检查的结束标记。适配器把全部采样和 Gumbel 噪声调用转发给原有的同一个
+`GreedyTokenSampler`，只记录 codec-0。适配器不依赖日志，也不根据 WAV 时长推测停止原因。
+
+- 单句的 `chunks/*.metrics.json` 包含 `sampleID`、`codec0Draws`、`lastCodec0`、`codecFrames` 和 `eos`。尚未取得的数值省略。
+- 末次标记为 `Qwen3TTSConstants.codecEOS` 时记 `observed`，包括恰好在上限采到 EOS 的情形。首个标记为 EOS 且没有音频时仍记 `status=empty`。
+- 末次标记非 EOS 时记 `missing`，报 `generation_failed`。KV 已满、达到 `maxNewTokens` 或触及音频与文本 token 比例上限均可能导致这种情况。`SpeechResult` 不提供具体原因。
+- 请求中途失败或采样次数与 `codecFrames + 1` 不符时记 `unconfirmed`。对已返回结果的计数不符报 `protocol_violation`。已经流出的 PCM 可能保留为诊断 WAV，失败句不参与选优。
+
+历史版本的成功记录无法证明采到了 EOS。升级 TTSKit 或改变分块策略时，需要重新核对采样次数与结束条件。
+从仓库根目录可运行无需模型的边界测试。
+
+```sh
+cat Backends/CoreML/CoreMLCodecTrace.swift tools/coreml/test_codec_trace.swift | swift -
+```
+
 ## 6. 模型缓存与占用
 
-- 位置：`.local/coreml/models/`（绝对路径 `/Users/henryzhuhr/project/atc-voice/.local/coreml/models`；位于 `.gitignore` 的
-  `.local/` 下，不入库）。`du -sh` 约 **1.1 GB**（含 `.cache/huggingface/download` 元数据与 marker）。
+- 模型缓存位于仓库根目录下的 `.local/coreml/models/`，由 Git 忽略。本机占用约 **1.1 GB**，包括 `.cache/huggingface/download` 元数据和版本标记。
 - 回执：`results/screen/coreml/model-manifest-0.6b.json`（`--download-only --manifest …` 生成，stdout 同内容）。
   下载时间 2026-12-25 00:29:01 → 00:41:15（**720.35 s**，首次下载 `model_was_cached_before=false`）；
   下载/校验与正式计时完全分开。下载过程中 huggingface.co 出现间歇 TLS 失败，适配层重试后成功。

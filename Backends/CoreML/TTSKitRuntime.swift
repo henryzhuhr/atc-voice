@@ -19,35 +19,81 @@ import TTSKit
 /// codec-0 sampling and multi-code-head sampling (and the in-graph Gumbel noise used by the
 /// fused multi-code decoder), so the seed covers every random draw in a request.
 final class RequestSeededTTSKit: TTSKit, @unchecked Sendable {
-  private let seedLock = NSLock()
+  private let requestLock = NSLock()
   private var requestSeed: UInt64?
+  private var trace: CoreMLCodecTrace?
 
-  func setRequestSeed(_ seed: UInt64?) {
-    seedLock.lock()
-    requestSeed = seed
-    seedLock.unlock()
+  func beginRequest(id: String, seed: UInt64) {
+    requestLock.withLock {
+      requestSeed = seed
+      trace = CoreMLCodecTrace(sampleID: id)
+    }
   }
 
-  var currentRequestSeed: UInt64? {
-    seedLock.lock()
-    defer { seedLock.unlock() }
-    return requestSeed
+  func endRequest() {
+    requestLock.withLock { requestSeed = nil }
   }
 
-  /// Mirrors `TTSKit.createTask(progress:)` exactly, except that the sampler is seeded
-  /// with the current request seed instead of `config.seed ^ taskCounter`.
+  var lastMeasurement: CoreMLCodecTrace? {
+    requestLock.withLock { trace }
+  }
+
+  func finishSampling(loops: Double) -> CoreMLCodecTrace? {
+    requestLock.withLock {
+      trace?.finish(loops: loops, eosToken: Qwen3TTSConstants.codecEOS)
+      return trace
+    }
+  }
+
+  // A prompt-cache miss creates a second task after the primary task. It never samples
+  // codec-0, so record draws across the request instead of retaining the last sampler.
   override func createTask(progress: Progress? = nil) throws -> any SpeechGenerating {
     guard let tokenizer else {
       throw TTSError.tokenizerUnavailable(
         "Tokenizer is not loaded. Call loadModels() before generating speech.")
     }
-    let seed = currentRequestSeed
+    let seed = requestLock.withLock { requestSeed }
+    let sampler = TracingSampler(base: GreedyTokenSampler(seed: seed)) { [self] code in
+      requestLock.withLock {
+        if requestSeed != nil { trace?.record(code) }
+      }
+    }
     return try setupGenerateTask(
       currentTimings: currentTimings,
       progress: progress ?? Progress(),
       tokenizer: tokenizer,
-      sampler: GreedyTokenSampler(seed: seed)
+      sampler: sampler
     )
+  }
+}
+
+/// All three calls must use the same seeded RNG. In particular, TokenSampling's
+/// default gumbelNoise uses an unseeded RNG and would change fused decoder output.
+private struct TracingSampler: TokenSampling, Sendable {
+  let base: GreedyTokenSampler
+  let record: @Sendable (Int32) -> Void
+
+  func sampleCodec0(
+    logits: any EmbedTensorType, temperature: Float, topK: Int,
+    generatedTokens: [Int32], repetitionPenalty: Float, suppressTokenIds: Set<Int>
+  ) async -> Int32 {
+    let code = await base.sampleCodec0(
+      logits: logits, temperature: temperature, topK: topK,
+      generatedTokens: generatedTokens, repetitionPenalty: repetitionPenalty,
+      suppressTokenIds: suppressTokenIds)
+    record(code)
+    return code
+  }
+
+  func sampleMultiHead(
+    allLogits: any EmbedTensorType, headIndex: Int, temperature: Float, topK: Int
+  ) async -> Int32 {
+    await base.sampleMultiHead(
+      allLogits: allLogits, headIndex: headIndex, temperature: temperature, topK: topK)
+  }
+
+  func gumbelNoise(count: Int) -> [Float] {
+    base.gumbelNoise(count: count)
   }
 }
 

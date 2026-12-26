@@ -267,6 +267,9 @@ struct Timestamps: Codable {
   var timeZone: String
   var unixEpochMeasurementStart: Double
   var unixEpochMeasurementEnd: Double
+  var measurementStartTicks: UInt64
+  var measurementEndTicks: UInt64
+  var tickPeriodTicks: UInt64
 }
 
 struct GpuTimingInfo: Codable {
@@ -371,6 +374,7 @@ struct RunOptions {
   var durationSeconds: Double
   var fps: Double
   var label: String
+  var stopFile: String?
 }
 
 struct CalibrateOptions {

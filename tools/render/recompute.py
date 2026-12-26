@@ -74,7 +74,11 @@ def main(argv: list[str]) -> int:
 
     expected_fields = ["frame_index", "wall_ms_since_start", "interval_ms", "gpu_ms"]
     problems: list[str] = []
-    if fields != expected_fields:
+    extended_fields = expected_fields + [
+        "tick_index", "start_ticks", "end_ticks", "memory_ticks", "allocated_bytes",
+        "rss_bytes", "footprint_bytes",
+    ]
+    if fields not in (expected_fields, extended_fields):
         problems.append(f"CSV header {fields} != {expected_fields}")
 
     frame_index = [int(r["frame_index"]) for r in rows]
@@ -88,6 +92,25 @@ def main(argv: list[str]) -> int:
         problems.append(f"first interval_ms is {interval[0]}, expected 0")
     if rows and abs(wall[0]) > 0.5:
         problems.append(f"first wall_ms_since_start is {wall[0]}, expected ~0")
+    if fields == extended_fields:
+        stamps = summary["timestamps"]
+        t0 = stamps["measurement_start_ticks"]
+        period = stamps["tick_period_ticks"]
+        tick_ms = (summary["system"]["mach_timebase_numer"]
+                   / summary["system"]["mach_timebase_denom"] / 1_000_000)
+        next_tick = 0
+        last_sample = t0
+        for i, row in enumerate(rows):
+            tick, start, end, sample = (int(row[k]) for k in
+                                        ("tick_index", "start_ticks", "end_ticks", "memory_ticks"))
+            if (tick != next_tick or start < t0 + tick * period or not last_sample <= start <= end <= sample
+                    or not close(wall[i], (start - t0) * tick_ms, 0.00006)):
+                problems.append(f"invalid timing or skipped tick accounting at frame {i}")
+                break
+            next_tick = max(tick + 1, (end - t0) // period + 1)
+            last_sample = sample
+        if next_tick < summary["expected_frames"]:
+            problems.append("sampling ended before the final scheduled tick")
 
     gpu_stats = stats(gpu)
     interval_stats = stats(interval[1:])

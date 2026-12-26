@@ -10,6 +10,14 @@ struct SampleRecord {
   var gpuMs: Double
 }
 
+struct PacedFrameDetails {
+  var startTicks: UInt64
+  var endTicks: UInt64
+  var memoryTicks: UInt64
+  var allocatedBytes: UInt64
+  var memory: ProcessMemory.Snapshot
+}
+
 struct PacingQuality: Codable {
   var definition: String
   var spinMarginMs: Double
@@ -42,6 +50,7 @@ struct PacedResult {
   var framesWithGpuOverOneTick: Int
   var measurementStartTicks: UInt64
   var measurementEndTicks: UInt64
+  var tickPeriodTicks: UInt64
   var windowEndTicks: UInt64
   var runStartTicks: UInt64
   var runEndTicks: UInt64
@@ -82,7 +91,8 @@ func runPacedLoop(
   expectedFrames: Int,
   shadeIterationsOverride: Int? = nil,
   sampleMemory: Bool = true,
-  onSample: ((SampleRecord) throws -> Void)? = nil,
+  stopFile: String? = nil,
+  onSample: ((SampleRecord, PacedFrameDetails?) throws -> Void)? = nil,
   onProgress: ((PacedProgress) -> Void)? = nil
 ) throws -> PacedResult {
   guard fps > 0, fps.isFinite, fps <= 1000 else {
@@ -139,10 +149,10 @@ func runPacedLoop(
   // ---- Sampling: absolute tick grid; skip missed ticks and count them ----
   let t0 = MachClock.now()
   let measurementStartedAt = Date()
-  let windowEndTicks = t0 + UInt64(expectedFrames) * tickTicks
-
+  var measuredTicks = expectedFrames
   var samples: [SampleRecord] = []
-  samples.reserveCapacity(expectedFrames)
+  // A controlled run may set a generous timeout without actually needing all those frames.
+  samples.reserveCapacity(min(expectedFrames, 36_000))
   var tickIndex = 0
   var ordinal = 0
   var previousStart: UInt64?
@@ -182,14 +192,19 @@ func runPacedLoop(
       frameIndex: ordinal, tickIndex: tickIndex, wallMs: wallMs, intervalMs: intervalMs,
       gpuMs: timing.gpuMs)
     samples.append(record)
-    try onSample?(record)
-
-    if sampleMemory && (ordinal % 30 == 0 || ordinal == expectedFrames - 1) {
+    var timingInfo: PacedFrameDetails?
+    if sampleMemory && (stopFile != nil || ordinal % 30 == 0 || ordinal == expectedFrames - 1) {
       let allocated = scene.allocatedBytes
       let snapshot = ProcessMemory.snapshot()
       allocatedPeak = max(allocatedPeak, allocated)
       footprintPeak = max(footprintPeak, snapshot.physicalFootprintBytes)
+      if stopFile != nil {
+        timingInfo = PacedFrameDetails(
+          startTicks: frameStart, endTicks: afterFrame, memoryTicks: MachClock.now(),
+          allocatedBytes: allocated, memory: snapshot)
+      }
     }
+    try onSample?(record, timingInfo)
 
     // The next renderable tick is the first tick strictly after `afterFrame`.
     let elapsedTicks = afterFrame > t0 ? Int((afterFrame - t0) / tickTicks) : 0
@@ -210,6 +225,11 @@ func runPacedLoop(
     ordinal += 1
     tickIndex = nextTick
 
+    if let stopFile, ordinal % 30 == 0, FileManager.default.fileExists(atPath: stopFile) {
+      // Finish on the next tick, preserving every skipped tick through this frame.
+      measuredTicks = min(expectedFrames, tickIndex)
+      break
+    }
     let isLast = tickIndex >= expectedFrames
     if let onProgress, afterFrame - lastProgressTicks >= progressIntervalTicks || isLast {
       let gpuValues = samples.map(\.gpuMs).sorted()
@@ -230,6 +250,7 @@ func runPacedLoop(
   // rendered frame overran it, the window ends when that frame completed.
   // Using the completion timestamp (not the post-wake `now`) keeps duration_s
   // and actual_fps exact even when the final sleep wakes a little late.
+  let windowEndTicks = t0 + UInt64(measuredTicks) * tickTicks
   let endTicks = max(windowEndTicks, lastFrameCompletedTicks)
   if MachClock.now() < endTicks {
     MachClock.sleepUntil(endTicks)
@@ -244,7 +265,7 @@ func runPacedLoop(
   let runEndTicks = MachClock.now()
   let runEndedAt = Date()
 
-  let expectedDropped = max(0, expectedFrames - samples.count)
+  let expectedDropped = max(0, measuredTicks - samples.count)
   if expectedDropped != droppedTicks {
     stdoutLine(
       "[render-probe] warning: dropped tick accounting mismatch (tracked \(droppedTicks), expected_frames-frames \(expectedDropped))"
@@ -254,7 +275,7 @@ func runPacedLoop(
 
   return PacedResult(
     samples: samples,
-    expectedFrames: expectedFrames,
+    expectedFrames: measuredTicks,
     fps: fps,
     tickMs: tickMs,
     warmupFramesRequested: warmupFrames,
@@ -267,6 +288,7 @@ func runPacedLoop(
     framesWithGpuOverOneTick: gpuOverOneTick,
     measurementStartTicks: t0,
     measurementEndTicks: measurementEndTicks,
+    tickPeriodTicks: tickTicks,
     windowEndTicks: windowEndTicks,
     runStartTicks: runStartTicks,
     runEndTicks: runEndTicks,

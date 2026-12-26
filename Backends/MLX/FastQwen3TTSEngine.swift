@@ -10,12 +10,18 @@ import Tokenizers
 struct PrefixCacheEntry {
   let kvStates: [(MLXArray, MLXArray)]
   let offset: Int
+  let bufferBytes: Int
+
+  var payloadBytes: Int {
+    kvStates.reduce(0) { $0 + $1.0.nbytes + $1.1.nbytes }
+  }
 }
 
 // MARK: - Complete Fast Qwen3-TTS Engine
 
 final class FastQwen3TTSEngine: @unchecked Sendable {
   let modelConfig: FastQwen3ModelConfig
+  let reference: MLXReference?
   let tokenizerConfig: FastTokenizerConfig
   let talker: FastTalkerModel
   let decoder: FastQwen3SpeechDecoder
@@ -28,12 +34,13 @@ final class FastQwen3TTSEngine: @unchecked Sendable {
   var talkerSinTable: MLXArray
   let cpCosTable: MLXArray
   let cpSinTable: MLXArray
+  let ropeView: Bool
   let suppressMask: MLXArray
   let ttsBosEmbed: MLXArray
   let ttsEosEmbed: MLXArray
   let ttsPadEmbed: MLXArray
   let codecPadEmbed: MLXArray
-  let codecBosEmbed: MLXArray
+  let codecPromptEmbed: MLXArray
   let eosTokenArray: MLXArray
   let modelDType: DType
 
@@ -46,8 +53,10 @@ final class FastQwen3TTSEngine: @unchecked Sendable {
   var compiledTalkerStep: (([MLXArray]) -> [MLXArray])?
   let cpCompiledEnabled: Bool
   let talkerCompiledEnabled: Bool
+  let captureWeights: FastQwen3Target
 
-  // Prefix KV cache keyed by "\(speaker.lowercased())|\(language.lowercased())"
+  // A separate, one-shot KV cache builds each (speaker, language, instruction) prefix.
+  let compactPrefix: Bool
   var prefixCache: [String: PrefixCacheEntry] = [:]
 
   var prefixCacheCount: Int { prefixCache.count }
@@ -56,6 +65,7 @@ final class FastQwen3TTSEngine: @unchecked Sendable {
 
   init(
     modelConfig: FastQwen3ModelConfig,
+    reference: MLXReference?,
     tokenizerConfig: FastTokenizerConfig,
     talker: FastTalkerModel,
     decoder: FastQwen3SpeechDecoder,
@@ -63,9 +73,13 @@ final class FastQwen3TTSEngine: @unchecked Sendable {
     decoderDType: FastDecoderDType,
     modelDType: DType,
     enableCompile: Bool,
-    compileTalker: Bool
+    compileTalker: Bool,
+    captureWeights: FastQwen3Target,
+    compactPrefix: Bool,
+    ropeView: Bool = false
   ) {
     self.modelConfig = modelConfig
+    self.reference = reference
     self.tokenizerConfig = tokenizerConfig
     self.talker = talker
     self.decoder = decoder
@@ -73,13 +87,16 @@ final class FastQwen3TTSEngine: @unchecked Sendable {
     self.sampleRate = tokenizerConfig.outputSampleRate
     self.decoderDType = decoderDType
     self.modelDType = modelDType
+    self.captureWeights = captureWeights
+    self.compactPrefix = compactPrefix
+    self.ropeView = ropeView
 
     let tc = modelConfig.talkerConfig
     let (tCos, tSin) = buildRoPETable(
-      dim: tc.headDim, maxLen: 2048, base: tc.ropeTheta, dtype: modelDType)
+      dim: tc.headDim, maxLen: 2048, base: tc.ropeTheta, dtype: modelDType, ropeView: ropeView)
     let (cCos, cSin) = buildRoPETable(
       dim: tc.codePredictorConfig.headDim, maxLen: 16, base: tc.codePredictorConfig.ropeTheta,
-      dtype: modelDType)
+      dtype: modelDType, ropeView: ropeView)
     self.talkerCosTable = tCos
     self.talkerSinTable = tSin
     self.cpCosTable = cCos
@@ -106,7 +123,17 @@ final class FastQwen3TTSEngine: @unchecked Sendable {
     let codecSuffix = talker.model.codecEmbedding(
       MLXArray([Int32(tc.codecPadId), Int32(tc.codecBosId)]).reshaped(1, 2))
     self.codecPadEmbed = codecSuffix[0..., 0..<1, 0...]
-    self.codecBosEmbed = codecSuffix[0..., 1..<2, 0...]
+    // Base ICL follows codec BOS with one sum of all codebook embeddings
+    // per reference frame. The reference is fixed for the engine's lifetime.
+    var codecPrompt = codecSuffix[0..., 1..<2, 0...]
+    if let codes = reference?.speechCodes {
+      var embedded = talker.model.codecEmbedding(codes[0..., 0, 0...])
+      for (i, embedding) in talker.codePredictor.codecEmbedding.enumerated() {
+        embedded = embedded + embedding(codes[0..., i + 1, 0...])
+      }
+      codecPrompt = concatenated([codecPrompt, embedded], axis: 1)
+    }
+    self.codecPromptEmbed = ttsPadEmbed + codecPrompt
     self.eosTokenArray = MLXArray([Int32(tc.codecEosTokenId)]).reshaped(1, 1)
     self.staticPositions = MLXArray(Int32(0)..<Int32(Self.staticMaxLen)).reshaped(
       1, 1, 1, Self.staticMaxLen)
@@ -114,7 +141,7 @@ final class FastQwen3TTSEngine: @unchecked Sendable {
     eval(
       talkerCosTable, talkerSinTable, cpCosTable, cpSinTable,
       suppressMask, ttsBosEmbed, ttsEosEmbed, ttsPadEmbed,
-      codecPadEmbed, codecBosEmbed, eosTokenArray, staticPositions
+      codecPadEmbed, codecPromptEmbed, eosTokenArray, staticPositions
     )
     self.cpCompiledEnabled = enableCompile
     self.talkerCompiledEnabled = enableCompile && compileTalker
@@ -128,7 +155,10 @@ final class FastQwen3TTSEngine: @unchecked Sendable {
     let cp = talker.codePredictor
     let cosT = cpCosTable
     let sinT = cpSinTable
-    let fn = MLX.compile(inputs: [cp], shapeless: false) { arrays in
+    // mlx-swift 0.33.1 captures unlisted weights at trace time. Never replace weights
+    // after loading. The caller supplies fresh hidden state, embeddings and noise.
+    let inputs: [any Updatable] = captureWeights.includesCP ? [] : [cp]
+    let fn = MLX.compile(inputs: inputs, shapeless: false) { arrays in
       let codeHidden = arrays[0]
       let code0Embed = arrays[1]
       let gumbel = arrays[2]
@@ -153,7 +183,9 @@ final class FastQwen3TTSEngine: @unchecked Sendable {
     let tModel = talker
     let numLayers = tModel.model.layers.count
     let posTable = staticPositions
-    let fn = MLX.compile(inputs: [tModel], shapeless: false) { arrays in
+    // Position, RoPE slices and every KV buffer remain explicit graph arguments.
+    let inputs: [any Updatable] = captureWeights.includesTalker ? [] : [tModel]
+    let fn = MLX.compile(inputs: inputs, shapeless: false) { arrays in
       // arrays: [xIn, posScalar, cos, sin, k0..k{L-1}, v0..v{L-1}]
       let xIn = arrays[0]
       let posScalar = arrays[1]
@@ -176,6 +208,18 @@ final class FastQwen3TTSEngine: @unchecked Sendable {
     return fn
   }
 
+  // Long instructions also use RoPE when their prefix is cached at load time.
+  func ensureTalkerPositions(_ count: Int) {
+    guard count > talkerCosTable.dim(1) else { return }
+    let tc = modelConfig.talkerConfig
+    let newLen = min(tc.maxPositionEmbeddings, max(talkerCosTable.dim(1) * 2, count))
+    let (c, s) = buildRoPETable(
+      dim: tc.headDim, maxLen: newLen, base: tc.ropeTheta, dtype: modelDType, ropeView: ropeView)
+    talkerCosTable = c
+    talkerSinTable = s
+    eval(talkerCosTable, talkerSinTable)
+  }
+
   // MARK: - Generation (whole-sentence & native streaming)
 
   func generate(
@@ -187,11 +231,14 @@ final class FastQwen3TTSEngine: @unchecked Sendable {
     topK: Int,
     repetitionPenalty: Float,
     maxTokens: Int,
+    frameMultiplier: Int,
+    reportBudget: (FastFrameBudget) -> Void,
     seed: UInt64,
     stream: Bool,
-    streamingInterval: Double,
+    streaming: MLXStreamingSettings,
+    trace: (([MLXArray]) -> Void)?,
     emit: @escaping @Sendable ([Float], Int) -> Void
-  ) throws -> (samples: Int, tokens: Int, firstChunkMs: Double?) {
+  ) throws -> (samples: Int, tokens: Int, firstChunkMs: Double?, eosTokenID: Int) {
     let startNanos = DispatchTime.now().uptimeNanoseconds
     let tc = modelConfig.talkerConfig
     let numResidual = tc.numCodeGroups - 1
@@ -203,22 +250,25 @@ final class FastQwen3TTSEngine: @unchecked Sendable {
     // Restore prefix KV cache (or build on first use).
     let key = "\(speaker.lowercased())|\(language.lowercased())|\(instruction ?? "")"
     if prefixCache[key] == nil {
-      _ = buildPrefixCache(speaker: speaker, language: language, instruction: instruction)
+      _ = try buildPrefixCache(speaker: speaker, language: language, instruction: instruction)
     }
-    let cache = restorePrefixCache(speaker: speaker, language: language, instruction: instruction)
-    let (variableEmbeds, targetTokenCount) = buildVariableTextEmbeds(text: text)
-    let effectiveMaxTokens = min(maxTokens, max(75, targetTokenCount * 6))
-
-    // Ensure RoPE table covers the sequence length.
-    let neededLen = cache[0].offset + variableEmbeds.dim(1) + effectiveMaxTokens + 8
-    if neededLen > talkerCosTable.dim(1) {
-      let newLen = max(talkerCosTable.dim(1) * 2, neededLen)
-      let (c, s) = buildRoPETable(
-        dim: tc.headDim, maxLen: newLen, base: tc.ropeTheta, dtype: modelDType)
-      talkerCosTable = c
-      talkerSinTable = s
-      eval(talkerCosTable, talkerSinTable)
+    let cache = try restorePrefixCache(
+      speaker: speaker, language: language, instruction: instruction)
+    let (variableEmbeds, targetTokenCount) = try buildVariableTextEmbeds(text: text)
+    let referenceCodes = reference?.speechCodes
+    guard
+      let budget = FastFrameBudget(
+        targetTokenCount: targetTokenCount, prefillTokens: cache[0].offset + variableEmbeds.dim(1),
+        maxTokens: maxTokens, multiplier: frameMultiplier, talkerContext: tc.maxPositionEmbeddings,
+        decoderContext: tokenizerConfig.decoderConfig.maxPositionEmbeddings,
+        referenceFrames: referenceCodes?.dim(2) ?? 0, stream: stream)
+    else {
+      throw MLXBackendError.invalidConfiguration(
+        "Fast requires available Talker and decoder positions after prefill")
     }
+    reportBudget(budget)
+    let effectiveMaxTokens = budget.frameLimit
+    ensureTalkerPositions(budget.prefillTokens + effectiveMaxTokens)
 
     // Prefill variable text tokens (prefix KV already restored!).
     var (logits, hidden) = talker.forward(
@@ -253,28 +303,37 @@ final class FastQwen3TTSEngine: @unchecked Sendable {
     }
 
     let cpFn = ensureCompiledCodePredictor(temperature: temperature, topK: topK)
-    let streamingChunkSize = max(1, Int(streamingInterval * 12.5))
     var decodedTokens = 0
     var totalSamples = 0
     var firstChunkMs: Double? = nil
     var pendingWav: MLXArray? = nil
 
-    func drainPendingWav() {
-      guard let wav = pendingWav else { return }
-      pendingWav = nil
+    func emitWav(_ wav: MLXArray) throws {
       eval(wav)
       let samples = wav.asArray(Float.self)
-      if !samples.isEmpty {
-        emit(samples, sampleRate)
-        totalSamples += samples.count
-        if firstChunkMs == nil {
-          firstChunkMs = Double(DispatchTime.now().uptimeNanoseconds &- startNanos) / 1_000_000.0
-        }
+      guard wav.ndim == 1, !samples.isEmpty, samples.allSatisfy({ $0.isFinite }) else {
+        throw MLXBackendError.invalidConfiguration(
+          "Fast decoder returned empty, non-finite or non-mono audio (shape=\(wav.shape))")
       }
+      emit(samples, sampleRate)
+      totalSamples += samples.count
+      if firstChunkMs == nil {
+        firstChunkMs = elapsedMs(since: startNanos)
+      }
+    }
+
+    func drainPendingWav() throws {
+      guard let wav = pendingWav else { return }
+      pendingWav = nil
+      try emitWav(wav)
     }
 
     if stream {
       decoder.resetStreamingState()
+      if let referenceCodes {
+        let start = referenceCodes.dim(2) - budget.decoderReferenceFrames
+        eval(decoder.streamingStep(referenceCodes[0..., 0..., start...]))
+      }
     }
     defer {
       if stream {
@@ -284,6 +343,8 @@ final class FastQwen3TTSEngine: @unchecked Sendable {
 
     var generatedCodes: [MLXArray] = []
     generatedCodes.reserveCapacity(effectiveMaxTokens)
+    // No per-frame readback: only snapshot the already evaluated codes at return.
+    defer { trace?(generatedCodes) }
     var seenTalkerTokens = Set<Int>()
 
     // Helper to compute one step's (nextToken, allCodes16, nextInputEmbeds) given (logits, hidden).
@@ -305,7 +366,8 @@ final class FastQwen3TTSEngine: @unchecked Sendable {
       }
       let code0Gumbel = MLXRandom.gumbel([1, tc.vocabSize], dtype: .float32)
       let nextToken = sampleLogitsCompiled(
-        l2d, gumbel: code0Gumbel, temperature: temperature, topK: topK)
+        l2d, gumbel: code0Gumbel, temperature: temperature, topK: topK,
+        preserveEOS: reference == nil ? nil : eosTokenArray)
       let isEOS = nextToken .== eosTokenArray
 
       let code0Embed = talker.model.codecEmbedding(nextToken)  // [1, 1, H]
@@ -334,6 +396,7 @@ final class FastQwen3TTSEngine: @unchecked Sendable {
 
     // Launch step 0 and run AR loop with 2-stage GPU pipelining + overlapped streaming decode.
     var step = 0
+    var observedEOS: Int?
     while step < effectiveMaxTokens {
       try Task.checkCancellation()
       let cur = buildNextStep(
@@ -387,31 +450,27 @@ final class FastQwen3TTSEngine: @unchecked Sendable {
 
       // Overlap CPU readback/emit of the previous streaming audio chunk with GPU AR work!
       if stream {
-        drainPendingWav()
+        try drainPendingWav()
       }
 
       let tokenId = Int(cur.nextToken[0, 0].item(Int32.self))
       if cur.isEOS.item(Bool.self) {
+        observedEOS = tokenId
         break
       }
       seenTalkerTokens.insert(tokenId)
       generatedCodes.append(cur.allCodes)
 
       // Streaming decode chunk if enough new tokens arrived.
-      if stream && (generatedCodes.count - decodedTokens) >= streamingChunkSize {
-        let chunkCodes = stacked(Array(generatedCodes[decodedTokens...]), axis: 1).transposed(
-          0, 2, 1)  // [1, 16, T]
+      if stream,
+        let range = streaming.nextFastChunk(decoded: decodedTokens, generated: generatedCodes.count)
+      {
+        let chunkCodes = stacked(Array(generatedCodes[range]), axis: 1).transposed(0, 2, 1)
         let wav = decoder.streamingStep(chunkCodes)
-        decodedTokens = generatedCodes.count
+        decodedTokens = range.upperBound
         if firstChunkMs == nil {
           // First chunk: synchronous emit for minimal time-to-first-chunk.
-          eval(wav)
-          let samples = wav.asArray(Float.self)
-          if !samples.isEmpty {
-            emit(samples, sampleRate)
-            totalSamples += samples.count
-            firstChunkMs = Double(DispatchTime.now().uptimeNanoseconds &- startNanos) / 1_000_000.0
-          }
+          try emitWav(wav)
         } else {
           // Subsequent chunks: async eval and drain on next iteration while GPU runs AR step.
           asyncEval(wav)
@@ -427,42 +486,36 @@ final class FastQwen3TTSEngine: @unchecked Sendable {
     }
 
     if stream {
-      drainPendingWav()
+      try drainPendingWav()
     }
 
     try Task.checkCancellation()
+    guard let observedEOS, observedEOS == tc.codecEosTokenId else {
+      throw MLXBackendError.truncated(limit: effectiveMaxTokens)
+    }
     guard !generatedCodes.isEmpty else {
-      return (0, 0, firstChunkMs)
+      return (0, 0, firstChunkMs, observedEOS)
     }
 
     if stream {
-      if generatedCodes.count > decodedTokens {
-        let chunkCodes = stacked(Array(generatedCodes[decodedTokens...]), axis: 1).transposed(
-          0, 2, 1)
-        let wav = decoder.streamingStep(chunkCodes)
-        eval(wav)
-        let samples = wav.asArray(Float.self)
-        if !samples.isEmpty {
-          emit(samples, sampleRate)
-          totalSamples += samples.count
-          if firstChunkMs == nil {
-            firstChunkMs = Double(DispatchTime.now().uptimeNanoseconds &- startNanos) / 1_000_000.0
-          }
-        }
+      if let range = streaming.nextFastChunk(
+        decoded: decodedTokens, generated: generatedCodes.count, final: true)
+      {
+        let chunkCodes = stacked(Array(generatedCodes[range]), axis: 1).transposed(0, 2, 1)
+        try emitWav(decoder.streamingStep(chunkCodes))
       }
-      return (totalSamples, generatedCodes.count, firstChunkMs)
+    } else {
+      let allCodes = stacked(generatedCodes, axis: 1).transposed(0, 2, 1)
+      if let referenceCodes {
+        try emitWav(decoder.decode(allCodes, referenceCodes: referenceCodes))
+      } else {
+        try emitWav(decoder.decode(allCodes))
+      }
     }
-
-    // Whole-sentence decode: [1, T, 16] -> [1, 16, T] -> waveform [samples]
-    let allCodes = stacked(generatedCodes, axis: 1).transposed(0, 2, 1)
-    let wav = decoder.decode(allCodes)
-    eval(wav)
-    let samples = wav.asArray(Float.self)
-    if !samples.isEmpty {
-      emit(samples, sampleRate)
-      totalSamples = samples.count
-      firstChunkMs = Double(DispatchTime.now().uptimeNanoseconds &- startNanos) / 1_000_000.0
+    let expected = generatedCodes.count * tokenizerConfig.decodeUpsampleRate
+    guard totalSamples == expected else {
+      throw MLXBackendError.invalidSampleCount(expected: expected, actual: totalSamples)
     }
-    return (totalSamples, generatedCodes.count, firstChunkMs)
+    return (totalSamples, generatedCodes.count, firstChunkMs, observedEOS)
   }
 }

@@ -17,7 +17,7 @@ public struct GroupSummary: Codable, Sendable {
   public let rtfP95: Double?
   public let rtfMax: Double?
   public let firstSpeechBlockP95Ms: Double?
-  public let underrunTotal: Int
+  public let underrunTotal: Int?
 }
 
 public enum Summary {
@@ -54,7 +54,8 @@ public enum Summary {
       let totals = ok.map { $0.totalMs }
       let rtfs = ok.compactMap { $0.rtf }
       let firstSpeech = ok.compactMap { $0.firstSpeechBlockMs }
-      let underruns = ok.compactMap { $0.underruns }.reduce(0, +)
+      let measured = ok.compactMap { $0.underruns }
+      let underruns = measured.isEmpty ? nil : measured.reduce(0, +)
       out.append(
         GroupSummary(
           phase: key.phase, loadCondition: key.loadCondition, round: key.round,
@@ -115,6 +116,8 @@ public enum Summary {
       if let u = Int(field(row, "underruns")) { r.underruns = u }
       r.rssMB = optionalDouble(field(row, "rss_mb"))
       r.peakRSSMB = optionalDouble(field(row, "peak_rss_mb"))
+      r.startUptimeNs = UInt64(field(row, "start_uptime_ns"))
+      r.endUptimeNs = UInt64(field(row, "end_uptime_ns"))
       let err = field(row, "error")
       r.error = err.isEmpty ? nil : err
       records.append(r)

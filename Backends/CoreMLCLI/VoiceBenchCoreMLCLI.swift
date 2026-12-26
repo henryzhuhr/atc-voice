@@ -12,6 +12,10 @@ struct VoiceBenchCoreMLCLI {
     let enteredAt = Date()
     var args = Array(CommandLine.arguments.dropFirst())
 
+    if args.first == "replay-decoder" {
+      await runDecoderReplay(Array(args.dropFirst()))
+      return
+    }
     if args.first == "seedcheck" {
       await runSeedCheck(
         Array(args.dropFirst()), enteredUptime: enteredUptime, enteredAt: enteredAt)
@@ -36,6 +40,35 @@ struct VoiceBenchCoreMLCLI {
       fail("unknown command: \(first). Run --help.")
     }
     await runBenchmark(args, enteredUptime: enteredUptime, enteredAt: enteredAt)
+  }
+
+  static func runDecoderReplay(_ args: [String]) async {
+    if args.contains("--help") || args.contains("-h") {
+      printUsage()
+      return
+    }
+    let keys: Set<String> = ["startup", "compute", "mode", "rounds", "out"]
+    let parsed = parse(args, multiKeys: keys)
+    let options = parsed.multi.compactMapValues { $0.first }
+    guard parsed.options.isEmpty, parsed.multi.values.allSatisfy({ $0.count == 1 }),
+      let path = options["startup"], !path.isEmpty, path != "true",
+      let compute = CoreMLComputeSetting(rawValue: options["compute"] ?? ""),
+      let mode = CoreMLSpeechDecoderModeSetting(rawValue: options["mode"] ?? ""),
+      let rounds = Int(options["rounds"] ?? ""), rounds > 0,
+      let dir = options["out"], !dir.isEmpty, dir != "true", !parsed.positionals.isEmpty
+    else {
+      fail("replay-decoder requires --startup, --compute, --mode, --rounds, --out and metrics files. Run --help.")
+    }
+    let out = URL(fileURLWithPath: dir, isDirectory: true)
+    do {
+      let report = try await DecoderReplay.run(
+        startup: URL(fileURLWithPath: path), compute: compute, mode: mode, rounds: rounds, out: out,
+        sources: parsed.positionals.map { URL(fileURLWithPath: $0) })
+      try writeJSON(report, to: out.appending(path: "replay.json"))
+      printJSON(report)
+    } catch {
+      fail("replay-decoder failed: \(error)", code: 1)
+    }
   }
 
   static func runSummarize(_ args: [String]) async {
@@ -67,6 +100,10 @@ struct VoiceBenchCoreMLCLI {
         voice-bench-coreml --preload-only [...]   Load the backend only (load/prewarm timing, no generation)
         voice-bench-coreml seedcheck [options]    Re-run one sample with several Request.seed values in one process
         voice-bench-coreml summarize --csv <file> [--out summary.json]
+        voice-bench-coreml replay-decoder --startup <startup.json> --compute <\(CoreMLComputeSetting.allowedList)>
+          --mode <latency|throughput> --rounds <n> --out <fresh-dir> <sample.metrics.json> [...]
+          Replay the first 60 complete frames of each EOS-confirmed trace after one discarded pass.
+          Decoder only. Timing excludes cache construction. Writes replay.json and round-0 mono Float32 LE PCM.
 
       RUN OPTIONS (same names/semantics as voice-bench)
         --config <config.json>           Start from a full BenchmarkConfig JSON file
@@ -453,9 +490,10 @@ struct VoiceBenchCoreMLCLI {
     do {
       let benchStart = DispatchTime.now().uptimeNanoseconds
       if let warmupIDs {
-        // Warmup reuses the first formal round's round/attempt so derived seeds match round 0.
+        // Keep the same seed and use a separate attempt so warmup audio is never overwritten.
         var warmupConfig = config
         warmupConfig.phase = "warmup"
+        warmupConfig.attempt = 0
         warmupConfig.sampleIDs = warmupIDs
         logErr(
           "[coreml] warmup pass: ids=\(warmupIDs.joined(separator: ",")) phase=warmup round=\(warmupConfig.round) attempt=\(warmupConfig.attempt) stream=\(warmupConfig.stream)"
@@ -491,7 +529,7 @@ struct VoiceBenchCoreMLCLI {
         printJSON(
           CombinedRunOutput(runID: config.runID, warmup: warmupSummaries, runs: roundSummaries))
       }
-      exit(0)
+      exit((warmupSummaries + roundSummaries).contains { $0.failed > 0 } ? 1 : 0)
     } catch {
       let metadata = newestConfigSnapshotMetadata(in: config.outputDir)
       let record = makeStartupRecord(

@@ -21,9 +21,10 @@ final class FastTalkerAttention: Module {
   let headDim: Int
   let scale: Float
 
+  // Fusion replaces q_proj with Q|K|V and removes the two other modules.
   @ModuleInfo(key: "q_proj") var qProj: Linear
-  @ModuleInfo(key: "k_proj") var kProj: Linear
-  @ModuleInfo(key: "v_proj") var vProj: Linear
+  @ModuleInfo(key: "k_proj") var kProj: Linear?
+  @ModuleInfo(key: "v_proj") var vProj: Linear?
   @ModuleInfo(key: "o_proj") var oProj: Linear
   @ModuleInfo(key: "q_norm") var qNorm: RMSNorm
   @ModuleInfo(key: "k_norm") var kNorm: RMSNorm
@@ -41,21 +42,49 @@ final class FastTalkerAttention: Module {
     _kNorm.wrappedValue = RMSNorm(dimensions: headDim, eps: rmsEps)
   }
 
+  private func projectQKV(_ x: MLXArray, cos: MLXArray, sin: MLXArray)
+    -> (MLXArray, MLXArray, MLXArray)
+  {
+    let (b, t) = (x.dim(0), x.dim(1))
+    let query: MLXArray
+    let key: MLXArray
+    let value: MLXArray
+    if let kProj, let vProj {
+      (query, key, value) = (qProj(x), kProj(x), vProj(x))
+    } else {
+      // Grouped-query attention has wider Q than K or V.
+      let qWidth = numHeads * headDim
+      let kvWidth = numKvHeads * headDim
+      let parts = split(qProj(x), indices: [qWidth, qWidth + kvWidth], axis: -1)
+      (query, key, value) = (parts[0], parts[1], parts[2])
+    }
+    var q = qNorm(query.reshaped(b, t, numHeads, headDim)).transposed(0, 2, 1, 3)
+    var k = kNorm(key.reshaped(b, t, numKvHeads, headDim)).transposed(0, 2, 1, 3)
+    let v = value.reshaped(b, t, numKvHeads, headDim).transposed(0, 2, 1, 3)
+    let cosE = expandedDimensions(cos, axis: 1)
+    let sinE = expandedDimensions(sin, axis: 1)
+    if sin.ndim == 4 {
+      // The signed tables have a separate half axis. Keep it until after the
+      // multiply-add so the negative-stride slice can share the input buffer.
+      func rotate(_ x: MLXArray, heads: Int) -> MLXArray {
+        let halves = x.reshaped(b, heads, t, 2, headDim / 2)
+        let swapped = halves[.ellipsis, .stride(by: -1), 0...]
+        return (halves * cosE + swapped * sinE).reshaped(b, heads, t, headDim)
+      }
+      return (rotate(q, heads: numHeads), rotate(k, heads: numKvHeads), v)
+    }
+    q = q * cosE + fastRotateHalf(q) * sinE
+    k = k * cosE + fastRotateHalf(k) * sinE
+    return (q, k, v)
+  }
+
   func callAsFunction(
     _ x: MLXArray, cos: MLXArray, sin: MLXArray,
     mask: MLXArray?, cache: (any KVCache)?
   ) -> MLXArray {
     let (b, t) = (x.dim(0), x.dim(1))
-    var q = qNorm(qProj(x).reshaped(b, t, numHeads, headDim)).transposed(0, 2, 1, 3)
-    var k = kNorm(kProj(x).reshaped(b, t, numKvHeads, headDim)).transposed(0, 2, 1, 3)
-    var v = vProj(x).reshaped(b, t, numKvHeads, headDim).transposed(0, 2, 1, 3)
-    let cosE = expandedDimensions(cos, axis: 1)
-    let sinE = expandedDimensions(sin, axis: 1)
-    q = q * cosE + fastRotateHalf(q) * sinE
-    k = k * cosE + fastRotateHalf(k) * sinE
-    if let cache {
-      (k, v) = cache.update(keys: k, values: v)
-    }
+    let (q, newK, newV) = projectQKV(x, cos: cos, sin: sin)
+    let (k, v) = cache?.update(keys: newK, values: newV) ?? (newK, newV)
     let out = MLXFast.scaledDotProductAttention(
       queries: q, keys: k, values: v, scale: scale, mask: mask)
     return oProj(out.transposed(0, 2, 1, 3).reshaped(b, t, -1))
@@ -68,13 +97,8 @@ final class FastTalkerAttention: Module {
     causal: Bool
   ) -> (MLXArray, MLXArray, MLXArray) {
     let (b, t) = (x.dim(0), x.dim(1))
-    var q = qNorm(qProj(x).reshaped(b, t, numHeads, headDim)).transposed(0, 2, 1, 3)
-    var k = kNorm(kProj(x).reshaped(b, t, numKvHeads, headDim)).transposed(0, 2, 1, 3)
-    var v = vProj(x).reshaped(b, t, numKvHeads, headDim).transposed(0, 2, 1, 3)
-    let cosE = expandedDimensions(cos, axis: 1)
-    let sinE = expandedDimensions(sin, axis: 1)
-    q = q * cosE + fastRotateHalf(q) * sinE
-    k = k * cosE + fastRotateHalf(k) * sinE
+    let (q, newK, newV) = projectQKV(x, cos: cos, sin: sin)
+    var (k, v) = (newK, newV)
     if let keysIn, let valuesIn {
       k = concatenated([keysIn, k], axis: 2)
       v = concatenated([valuesIn, v], axis: 2)
@@ -87,20 +111,14 @@ final class FastTalkerAttention: Module {
   }
 
   /// Pure functional single-token decode step with static-shape KV buffers (`[1, kvHeads, maxLen, headDim]`)
-  /// so `MLX.compile(inputs: [talker], shapeless: false)` fuses all 28 Talker layers into one static graph.
+  /// so all Talker layers can run in one static graph.
   func callStaticKV(
     _ x: MLXArray, cos: MLXArray, sin: MLXArray,
     kBuf: MLXArray, vBuf: MLXArray, posScalar: MLXArray,
     mask: MLXArray
   ) -> (MLXArray, MLXArray, MLXArray) {
     let (b, t) = (x.dim(0), x.dim(1))
-    var q = qNorm(qProj(x).reshaped(b, t, numHeads, headDim)).transposed(0, 2, 1, 3)
-    var k = kNorm(kProj(x).reshaped(b, t, numKvHeads, headDim)).transposed(0, 2, 1, 3)
-    let v = vProj(x).reshaped(b, t, numKvHeads, headDim).transposed(0, 2, 1, 3)
-    let cosE = expandedDimensions(cos, axis: 1)
-    let sinE = expandedDimensions(sin, axis: 1)
-    q = q * cosE + fastRotateHalf(q) * sinE
-    k = k * cosE + fastRotateHalf(k) * sinE
+    let (q, k, v) = projectQKV(x, cos: cos, sin: sin)
     let posIdx = broadcast(posScalar.reshaped(1, 1, 1, 1), to: [b, numKvHeads, 1, headDim])
     let kBufNew = putAlong(kBuf, posIdx, values: k, axis: 2)
     let vBufNew = putAlong(vBuf, posIdx, values: v, axis: 2)
@@ -112,8 +130,9 @@ final class FastTalkerAttention: Module {
 }
 
 final class FastSwiGLUMLP: Module {
+  // Fusion replaces gate_proj with gate|up and removes up_proj.
   @ModuleInfo(key: "gate_proj") var gateProj: Linear
-  @ModuleInfo(key: "up_proj") var upProj: Linear
+  @ModuleInfo(key: "up_proj") var upProj: Linear?
   @ModuleInfo(key: "down_proj") var downProj: Linear
 
   init(hiddenSize: Int, intermediateSize: Int) {
@@ -123,8 +142,13 @@ final class FastSwiGLUMLP: Module {
   }
 
   func callAsFunction(_ x: MLXArray, compiled: Bool = false) -> MLXArray {
-    let gate = gateProj(x)
-    let up = upProj(x)
+    let gate: MLXArray
+    let up: MLXArray
+    if let upProj {
+      (gate, up) = (gateProj(x), upProj(x))
+    } else {
+      (gate, up) = split(gateProj(x), axis: -1)
+    }
     let hidden = compiled ? compiledSiLUMul(gate, up) : (silu(gate) * up)
     return downProj(hidden)
   }
@@ -255,8 +279,8 @@ final class FastCodePredictor: Module {
   /// - `codeHidden`: `[1, 1, hidden]`
   /// - `code0Embed`: `[1, 1, hidden]`
   /// - `gumbel`: `[15, vocabSize]` (pre-sampled via MLXRandom.gumbel)
-  /// - `cosTable`: `[1, 16, headDim]`
-  /// - `sinTable`: `[1, 16, headDim]`
+  /// - `cosTable`, `sinTable`: `[1, 16, headDim]`, or `[1, 16, 2, headDim/2]`
+  ///   with signed sine for the RoPE view experiment.
   ///
   /// Outputs:
   /// - `residualCodes`: `[1, 15]` (Int32, codes 1..15)
@@ -434,9 +458,10 @@ final class FastTalkerModel: Module {
 
 /// Gumbel-max top-K sampling inside compiled MLX graphs.
 /// Returns `[1, 1]` Int32 token index.
-func sampleLogitsCompiled(_ logits: MLXArray, gumbel: MLXArray, temperature: Float, topK: Int)
-  -> MLXArray
-{
+func sampleLogitsCompiled(
+  _ logits: MLXArray, gumbel: MLXArray, temperature: Float, topK: Int,
+  preserveEOS: MLXArray? = nil
+) -> MLXArray {
   if temperature <= 0 {
     return argMax(logits, axis: -1, keepDims: true).asType(.int32)
   }
@@ -449,6 +474,11 @@ func sampleLogitsCompiled(_ logits: MLXArray, gumbel: MLXArray, temperature: Flo
     let threshold = -negPart[0..., (topK - 1)..<topK]
     let negInf = MLXArray(-Float.infinity, dtype: logits.dtype)
     filtered = which(logits .>= threshold, logits, negInf)
+    // Base's first codebook keeps EOS eligible at its original score, as upstream does.
+    if let preserveEOS {
+      filtered = putAlong(
+        filtered, preserveEOS, values: takeAlong(logits, preserveEOS, axis: -1), axis: -1)
+    }
   }
   let scaled = filtered.asType(.float32) / temperature + gumbel.asType(.float32)
   return argMax(scaled, axis: -1, keepDims: true).asType(.int32)

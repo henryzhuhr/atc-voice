@@ -25,13 +25,33 @@ REVISION="${MLX_TTS_REVISION:-049ef77fe8816b536193c0c25f9a214d17921282}"
 HF_HUB_CACHE="${HF_HUB_CACHE:-${HF_HOME:-$HOME/.cache/huggingface}/hub}"
 REPO_DIR="models--${MODEL_ID//\//--}"
 SNAPSHOT="$HF_HUB_CACHE/$REPO_DIR/snapshots/$REVISION"
-OVERLAY="${1:-$ROOT/.local/mlxswift/models/${MODEL_ID//\//_}}"
+# Match MLXModelSource.workingDirectory so separate revisions do not share generated files.
+KEY="$(printf '%s|%s' "$SNAPSHOT" "$REVISION" | shasum -a 256 | cut -c1-16)"
+OVERLAY="${1:-$ROOT/.local/mlxswift/models/qwen-$KEY}"
 
 if [[ ! -f "$SNAPSHOT/config.json" ]]; then
   echo "error: pinned snapshot not found: $SNAPSHOT" >&2
   echo "       expected $MODEL_ID @ $REVISION under $HF_HUB_CACHE" >&2
   exit 1
 fi
+
+if [[ -L "$OVERLAY" || -L "$OVERLAY/speech_tokenizer" || "$OVERLAY" -ef "$SNAPSHOT" ]]; then
+  echo "error: choose an independent working directory" >&2
+  exit 1
+fi
+
+link_model_file() {
+  local src="$1" dst="$2"
+  if [[ -e "$dst" || -L "$dst" ]]; then
+    if [[ ! -L "$dst" || ! "$src" -ef "$dst" ]]; then
+      echo "error: existing overlay points to a different file: $dst" >&2
+      exit 1
+    fi
+  else
+    ln -s "$src" "$dst"
+    echo "linked $dst -> $src"
+  fi
+}
 
 mkdir -p "$OVERLAY"
 for entry in "$SNAPSHOT"/* "$SNAPSHOT"/.[!.]*; do
@@ -45,14 +65,10 @@ for entry in "$SNAPSHOT"/* "$SNAPSHOT"/.[!.]*; do
     for child in "$entry"/* "$entry"/.[!.]*; do
       [[ -e "$child" ]] || continue
       child_name="$(basename "$child")"
-      if [[ ! -e "$OVERLAY/$name/$child_name" ]]; then
-        ln -s "$child" "$OVERLAY/$name/$child_name"
-        echo "linked $name/$child_name -> $child"
-      fi
+      link_model_file "$child" "$OVERLAY/$name/$child_name"
     done
-  elif [[ ! -e "$OVERLAY/$name" ]]; then
-    ln -s "$entry" "$OVERLAY/$name"
-    echo "linked $name -> $entry"
+  else
+    link_model_file "$entry" "$OVERLAY/$name"
   fi
 done
 

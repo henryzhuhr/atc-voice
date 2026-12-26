@@ -6,12 +6,14 @@ import math
 import time
 from pathlib import Path
 
-import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from coreai_torch import TorchConverter, get_decomp_table
 from safetensors import safe_open
+
+MODEL_DIR = Path(".local/demo-models/kokoro-82m-bf16")
+COREAI_DIR = Path(".local/coreai")
+ENCODER_BUCKETS = (64, 128, 256)
 
 
 # ---------------------------------------------------------------------------
@@ -173,6 +175,42 @@ class Albert(nn.Module):
 # Encoder Modules: TextEncoder & DurationEncoder
 # ---------------------------------------------------------------------------
 
+class MaskedBiLSTM(nn.Module):
+    """Run the reverse recurrence from the last valid token in a static bucket."""
+
+    def __init__(self, layer: nn.LSTM):
+        super().__init__()
+        # Split only after strict checkpoint loading. Reuse both directions'
+        # parameters, including both biases, without duplicating the weights.
+        def direction(suffix):
+            unit = nn.LSTM(layer.input_size, layer.hidden_size, batch_first=True)
+            unit.load_state_dict({key: getattr(layer, key + suffix) for key in unit.state_dict()},
+                                 assign=True)
+            return unit
+
+        self.left_to_right = direction("")
+        self.right_to_left = direction("_reverse")
+        self.train(layer.training)
+
+    def forward(self, x: torch.Tensor, valid_mask: torch.Tensor) -> torch.Tensor:
+        # valid_mask is a prefix of ones including both boundary zeros. Reversing
+        # that prefix twice restores token order and leaves padding at the end.
+        pos = torch.arange(x.shape[1], dtype=valid_mask.dtype, device=x.device)
+        last = valid_mask.sum(dim=1, keepdim=True) - 1
+        index = torch.where(valid_mask > 0, last - pos, pos).long().unsqueeze(-1)
+        reversed_x = torch.gather(x, 1, index.expand_as(x))
+        forward, _ = self.left_to_right(x)
+        backward, _ = self.right_to_left(reversed_x)
+        return torch.cat([forward, torch.gather(backward, 1, index.expand_as(backward))], dim=-1)
+
+
+def bucket_lstm(layer, x, valid_mask):
+    # All callers mask the padded output before the next layer.
+    if isinstance(layer, MaskedBiLSTM):
+        return layer(x, valid_mask)
+    return layer(x)[0]
+
+
 class KokoroTextEncoder(nn.Module):
     def __init__(self, channels: int, kernel_size: int, depth: int, n_symbols: int):
         super().__init__()
@@ -195,7 +233,7 @@ class KokoroTextEncoder(nn.Module):
             h = conv(h)
             h = ln(h.transpose(1, 2)).transpose(1, 2) * m
             h = F.leaky_relu(h, 0.2) * m
-        lstm_out, _ = self.lstm(h.transpose(1, 2))
+        lstm_out = bucket_lstm(self.lstm, h.transpose(1, 2), valid_mask)
         return lstm_out.transpose(1, 2) * m
 
 
@@ -217,7 +255,7 @@ class KokoroDurationEncoder(nn.Module):
         for i in range(self.n_layers):
             lstm_layer = self.lstms[i * 2]
             norm_layer = self.lstms[i * 2 + 1]
-            out, _ = lstm_layer(h)
+            out = bucket_lstm(lstm_layer, h, valid_mask)
             out = out * m_bl
             out = norm_layer(out, style) * m_bl
             h = torch.cat([out, s], dim=-1) * m_bl
@@ -279,6 +317,14 @@ class AdaINResBlock1(nn.Module):
         self.alpha1 = nn.ParameterList([nn.Parameter(torch.ones(1, channels, 1)) for _ in range(3)])
         self.alpha2 = nn.ParameterList([nn.Parameter(torch.ones(1, channels, 1)) for _ in range(3)])
 
+    @staticmethod
+    def _conv(layer: nn.Conv1d, x: torch.Tensor) -> torch.Tensor:
+        # The weight dtype is fixed at export. Keep the FP32 graph cast-free
+        # and restore FP32 before masking, AdaIN and residual accumulation.
+        if layer.weight.dtype == torch.float16:
+            return layer(x.half()).float()
+        return layer(x)
+
     def forward(self, x: torch.Tensor, s: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
         h = x
         for i in range(3):
@@ -286,10 +332,10 @@ class AdaINResBlock1(nn.Module):
             a2 = self.alpha2[i]
             xt = self.adain1[i](h, s, mask)
             xt = xt + (1.0 / a1) * (torch.sin(a1 * xt) ** 2)
-            xt = self.convs1[i](xt) * mask
+            xt = self._conv(self.convs1[i], xt) * mask
             xt = self.adain2[i](xt, s, mask)
             xt = xt + (1.0 / a2) * (torch.sin(a2 * xt) ** 2)
-            xt = self.convs2[i](xt) * mask
+            xt = self._conv(self.convs2[i], xt) * mask
             h = xt + h
         return h
 
@@ -466,12 +512,19 @@ class KokoroEncoderCoreAI(nn.Module):
         self.lstm = nn.LSTM(cfg["hidden_dim"] + cfg["style_dim"], cfg["hidden_dim"] // 2, batch_first=True, bidirectional=True)
         self.duration_proj = nn.Linear(cfg["hidden_dim"], cfg["max_dur"])
 
+    def mask_padding(self):
+        """Convert the loaded encoder in place, keeping the three-input interface."""
+        self.text_encoder.lstm = MaskedBiLSTM(self.text_encoder.lstm)
+        for i in range(0, len(self.dur_encoder.lstms), 2):
+            self.dur_encoder.lstms[i] = MaskedBiLSTM(self.dur_encoder.lstms[i])
+        self.lstm = MaskedBiLSTM(self.lstm)
+
     def forward(self, input_ids: torch.Tensor, valid_mask: torch.Tensor, ref_s: torch.Tensor):
         bert_out = self.bert(input_ids, valid_mask)
         d_en = self.bert_encoder(bert_out).transpose(1, 2) * valid_mask.unsqueeze(1)
         global_style = ref_s[:, 128:]
         d = self.dur_encoder(d_en, global_style, valid_mask)  # [B, T, 640]
-        x, _ = self.lstm(d)
+        x = bucket_lstm(self.lstm, d, valid_mask)
         x = x * valid_mask.unsqueeze(-1)
         dur_logits = self.duration_proj(x)
         pred_dur = torch.sigmoid(dur_logits).sum(dim=-1) * valid_mask  # [B, T]
@@ -521,7 +574,7 @@ class KokoroDecoderCoreAI(nn.Module):
         m_f = frame_mask.unsqueeze(1)  # [B, 1, F]
         m_2f = F.interpolate(m_f, scale_factor=2.0, mode="nearest")  # [B, 1, 2*F]
 
-        shared_out, _ = self.shared(en.transpose(1, 2))
+        shared_out = bucket_lstm(self.shared, en.transpose(1, 2), frame_mask)
         shared_out = shared_out.transpose(1, 2) * m_f
 
         f0 = shared_out
@@ -555,9 +608,12 @@ class KokoroDecoderCoreAI(nn.Module):
 # Weight Loading
 # ---------------------------------------------------------------------------
 
-def load_kokoro_weights(enc: KokoroEncoderCoreAI, dec: KokoroDecoderCoreAI, safetensors_path: Path):
+def load_kokoro_weights(enc: KokoroEncoderCoreAI, dec: KokoroDecoderCoreAI | None, safetensors_path: Path):
+    enc_prefixes = ("bert.", "bert_encoder.", "text_encoder.", "predictor.text_encoder.",
+                    "predictor.lstm.", "predictor.duration_proj.")
     with safe_open(str(safetensors_path), framework="pt") as f:
-        raw = {k: f.get_tensor(k).float() for k in f.keys()}
+        raw = {k: f.get_tensor(k).float() for k in f.keys()
+               if dec is not None or k.startswith(enc_prefixes)}
 
     # Fold weight_norm pairs
     folded = {}
@@ -572,7 +628,7 @@ def load_kokoro_weights(enc: KokoroEncoderCoreAI, dec: KokoroDecoderCoreAI, safe
                 used_wn.add(vk)
 
     enc_sd = enc.state_dict()
-    dec_sd = dec.state_dict()
+    dec_sd = dec.state_dict() if dec is not None else {}
     enc_load, dec_load = {}, {}
 
     def map_key(k: str) -> str:
@@ -610,7 +666,8 @@ def load_kokoro_weights(enc: KokoroEncoderCoreAI, dec: KokoroDecoderCoreAI, safe
     assert not missing_enc, f"Missing enc keys: {missing_enc}"
     assert not missing_dec, f"Missing dec keys: {missing_dec}"
     enc.load_state_dict(enc_load, strict=True)
-    dec.load_state_dict(dec_load, strict=False)
+    if dec is not None:
+        dec.load_state_dict(dec_load, strict=False)
     print(f"[OK] Loaded {len(enc_load)} encoder + {len(dec_load)} decoder tensors (0 missing).")
 
 
@@ -646,30 +703,13 @@ def export_voices_and_vocab(model_dir: Path, out_dir: Path):
     print(f"[OK] Exported {count} voices + vocab to {out_dir}")
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--model-dir", default=".local/demo-models/kokoro-82m-bf16")
-    ap.add_argument("--out-dir", default=".local/coreai")
-    args = ap.parse_args()
-
-    model_dir = Path(args.model_dir)
-    out_dir = Path(args.out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    verify_stft_istft()
-    export_voices_and_vocab(model_dir, out_dir)
-
-    cfg = json.loads((model_dir / "config.json").read_text())
-    enc = KokoroEncoderCoreAI(cfg).eval()
-    dec = KokoroDecoderCoreAI(cfg).eval()
-    load_kokoro_weights(enc, dec, model_dir / "kokoro-v1_0.safetensors")
-
-    decomp = get_decomp_table()
-    ref_s = torch.randn(1, 256, dtype=torch.float32)
+def export_encoder(enc, out_dir, decomp, ref_s):
+    from coreai_torch import TorchConverter
 
     t0 = time.perf_counter()
     enc_conv = TorchConverter()
-    for T in (64, 128, 256):
+    for T in ENCODER_BUCKETS:
+        print(f"[Export] enc_{T}", flush=True)
         ids = torch.zeros((1, T), dtype=torch.int32)
         mask = torch.ones((1, T), dtype=torch.float32)
         ep = torch.export.export(enc, (ids, mask, ref_s)).run_decompositions(decomp)
@@ -684,9 +724,88 @@ def main():
     enc_prog.save_asset(enc_path)
     print(f"[OK] Saved {enc_path} in {time.perf_counter() - t0:.1f}s")
 
+
+def parse_export_args(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--model-dir", type=Path, default=MODEL_DIR)
+    ap.add_argument("--out-dir", type=Path,
+                    help="Defaults to .local/coreai or a separate subdirectory for partial exports")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--compact-decoder", action="store_true",
+                      help="Export only the finer-grained decoder (default .local/coreai/kokoro-compact)")
+    mode.add_argument("--masked-encoder", action="store_true",
+                      help="Export only the padding-aware encoder (default .local/coreai/kokoro-masked)")
+    mode.add_argument("--masked-decoder", action="store_true",
+                      help="Export the compact decoder using the valid frame prefix for the pitch LSTM")
+    ap.add_argument("--decoder-precision", choices=("fp32", "mixed"), default="fp32",
+                    help="Use mixed for FP16 generator residual convolutions in a decoder-only export")
+    args = ap.parse_args(argv)
+
+    if args.decoder_precision == "mixed" and not (args.compact_decoder or args.masked_decoder):
+        ap.error("--decoder-precision mixed requires --masked-decoder or --compact-decoder")
+    if args.masked_encoder or args.compact_decoder or args.masked_decoder:
+        name = "kokoro-masked" if args.masked_encoder else "kokoro-compact"
+        if args.masked_decoder:
+            name = "kokoro-masked-decoder"
+        if args.decoder_precision == "mixed":
+            name += "-mixed"
+        out = args.out_dir or COREAI_DIR / name
+        if out.resolve() == COREAI_DIR.resolve() or (out.exists() and (not out.is_dir() or any(out.iterdir()))):
+            ap.error("Partial exports require a separate empty --out-dir to preserve existing assets")
+        args.out_dir = out
+    else:
+        args.out_dir = args.out_dir or COREAI_DIR
+    return args
+
+
+def prepare_decoder(dec: KokoroDecoderCoreAI, args):
+    """Apply optional graph changes only after loading and folding FP32 weights."""
+    if args.masked_decoder:
+        dec.shared = MaskedBiLSTM(dec.shared)
+    if args.decoder_precision == "mixed":
+        # Limit casts to the high-rate vocoder convolutions. Even small F0
+        # errors accumulate in the source phase over an entire utterance.
+        for block in (*dec.generator.noise_res, *dec.generator.resblocks):
+            block.convs1.half()
+            block.convs2.half()
+
+
+def main():
+    args = parse_export_args()
+    from coreai_torch import TorchConverter, get_decomp_table
+
+    model_dir, out_dir = args.model_dir, args.out_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    if not args.masked_encoder:
+        verify_stft_istft()
+    decoder_only = args.compact_decoder or args.masked_decoder
+    if not args.masked_encoder and not decoder_only:
+        export_voices_and_vocab(model_dir, out_dir)
+
+    cfg = json.loads((model_dir / "config.json").read_text())
+    enc = KokoroEncoderCoreAI(cfg).eval()
+    dec = None if args.masked_encoder else KokoroDecoderCoreAI(cfg).eval()
+    load_kokoro_weights(enc, dec, model_dir / "kokoro-v1_0.safetensors")
+
+    decomp = get_decomp_table()
+    ref_s = torch.randn(1, 256, dtype=torch.float32)
+    if args.masked_encoder:
+        enc.mask_padding()
+    if not decoder_only:
+        export_encoder(enc, out_dir, decomp, ref_s)
+    if dec is None:
+        return
+    del enc
+    prepare_decoder(dec, args)
+
+    # Stage all shapes from the same decoder in one program so the entrypoints
+    # can share weights. Keep every original bucket, including the 384-frame cap.
+    buckets = (128, 144, 160, 176, 192, 224, 256, 384) if decoder_only else (128, 256, 384)
     t1 = time.perf_counter()
     dec_conv = TorchConverter()
-    for F_len in (128, 256, 384):
+    for F_len in buckets:
+        print(f"[Export] dec_{F_len}", flush=True)
         en = torch.randn(1, 640, F_len, dtype=torch.float32)
         asr = torch.randn(1, 512, F_len, dtype=torch.float32)
         f_mask = torch.ones((1, F_len), dtype=torch.float32)

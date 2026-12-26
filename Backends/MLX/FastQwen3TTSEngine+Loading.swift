@@ -11,12 +11,23 @@ extension FastQwen3TTSEngine {
   static func load(
     from modelDir: URL,
     modelConfig: FastQwen3ModelConfig,
+    reference: MLXReference?,
     decoderDType: FastDecoderDType,
     enableCompile: Bool,
-    compileTalker: Bool = true
+    compileTalker: Bool = true,
+    captureWeights: FastQwen3Target = .none,
+    fuseProjections: FastQwen3Target = .none,
+    compactPrefix: Bool = false,
+    ropeView: Bool = false
   ) async throws -> FastQwen3TTSEngine {
     let fm = FileManager.default
     let tc = modelConfig.talkerConfig
+    guard (modelConfig.ttsModelType == "base") == (reference != nil) else {
+      throw MLXBackendError.invalidConfiguration("Fast Base requires reference conditioning")
+    }
+    guard tc.codePredictorConfig.numCodeGroups == tc.numCodeGroups else {
+      throw MLXBackendError.missingComponent("Talker and code predictor codebook counts differ")
+    }
 
     // 1. Load Talker + CodePredictor weights
     var talkerWeights: [String: MLXArray] = [:]
@@ -29,11 +40,11 @@ extension FastQwen3TTSEngine {
       }
     }
 
-    // Detect model floating dtype from a floating tensor (scales or norms).
-    let modelDType: DType =
-      talkerWeights.values.first(where: {
-        $0.dtype == .bfloat16 || $0.dtype == .float16 || $0.dtype == .float32
-      })?.dtype ?? .bfloat16
+    // Dictionary iteration order is randomized. Resolve the precision from a known
+    // floating tensor so mixed checkpoints cannot change RoPE precision between runs.
+    guard let modelDType = talkerWeights["model.norm.weight"]?.dtype,
+      [.bfloat16, .float16, .float32].contains(modelDType)
+    else { throw MLXBackendError.missingComponent("floating talker.model.norm.weight") }
 
     let talker = FastTalkerModel(config: tc)
     if let q = modelConfig.quantization {
@@ -47,8 +58,9 @@ extension FastQwen3TTSEngine {
       parameters: ModuleParameters.unflattened(talkerWeights.map { ($0.key, $0.value) }),
       verify: .all)
     eval(talker.parameters())
-    // Release raw dictionary immediately before loading decoder.
+    // Drop the checkpoint references before replacing each group of projections.
     talkerWeights.removeAll(keepingCapacity: false)
+    try talker.fuseProjections(fuseProjections)
 
     // 2. Load Tokenizer (requires tokenizer.json; fallback to existing overlay generation handled by BackendMLX)
     let tokenizer = try await AutoTokenizer.from(modelFolder: modelDir)
@@ -66,6 +78,7 @@ extension FastQwen3TTSEngine {
 
     return FastQwen3TTSEngine(
       modelConfig: modelConfig,
+      reference: reference,
       tokenizerConfig: stConfig,
       talker: talker,
       decoder: decoder,
@@ -73,20 +86,40 @@ extension FastQwen3TTSEngine {
       decoderDType: decoderDType,
       modelDType: modelDType,
       enableCompile: enableCompile,
-      compileTalker: compileTalker
+      compileTalker: compileTalker,
+      captureWeights: captureWeights,
+      compactPrefix: compactPrefix,
+      ropeView: ropeView
     )
   }
 
   // MARK: - Prefix KV Cache
 
   /// Prebuilds invariant `(speaker, language)` prefix KV state for instant per-request reuse.
-  func buildPrefixCache(speaker: String, language: String, instruction: String?) -> Int {
+  func buildPrefixCache(speaker: String, language: String, instruction: String?) throws -> Int {
     let key = "\(speaker.lowercased())|\(language.lowercased())|\(instruction ?? "")"
     if let existing = prefixCache[key] { return existing.offset }
 
-    let prefixEmbeds = buildInvariantPrefixEmbeds(
+    let prefixEmbeds = try buildInvariantPrefixEmbeds(
       speaker: speaker, language: language, instruction: instruction)
+    let length = prefixEmbeds.dim(1)
+    guard length > 0, length < modelConfig.talkerConfig.maxPositionEmbeddings else {
+      throw MLXBackendError.invalidConfiguration(
+        "Fast prefix is empty or exhausts the Talker context")
+    }
+    ensureTalkerPositions(length)
     let cache = talker.makeCache()
+    if compactPrefix {
+      // state is a slice that retains the full initial allocation. Only this
+      // one-shot cache uses smaller pages. restorePrefixCache creates fresh
+      // caches with the normal step for autoregressive generation.
+      for layer in cache {
+        guard let kv = layer as? KVCacheSimple else {
+          throw MLXBackendError.missingComponent("Fast compact prefix requires KVCacheSimple")
+        }
+        kv.step = min(kv.step, length)
+      }
+    }
     _ = talker.forward(
       prefixEmbeds, cosTable: talkerCosTable, sinTable: talkerSinTable, cache: cache)
     var snapshot: [(MLXArray, MLXArray)] = []
@@ -103,26 +136,33 @@ extension FastQwen3TTSEngine {
     }
     eval(toEval)
     let offset = cache[0].offset
-    prefixCache[key] = PrefixCacheEntry(kvStates: snapshot, offset: offset)
+    // innerState includes unused page capacity. state only exposes valid tokens.
+    let bufferBytes = cache.reduce(0) { total, layer in
+      total + layer.innerState().reduce(0) { $0 + $1.nbytes }
+    }
+    prefixCache[key] = PrefixCacheEntry(
+      kvStates: snapshot, offset: offset, bufferBytes: bufferBytes)
     return offset
   }
 
-  func restorePrefixCache(speaker: String, language: String, instruction: String?) -> [any KVCache]
+  func restorePrefixCache(speaker: String, language: String, instruction: String?) throws
+    -> [any KVCache]
   {
     let key = "\(speaker.lowercased())|\(language.lowercased())|\(instruction ?? "")"
     let cache = talker.makeCache()
     guard let entry = prefixCache[key], entry.kvStates.count == cache.count else {
-      return cache
+      throw MLXBackendError.missingComponent("incomplete Fast prefix cache")
     }
     for i in 0..<cache.count {
-      if let kv = cache[i] as? KVCacheSimple {
-        kv.state = [entry.kvStates[i].0, entry.kvStates[i].1]
+      guard let kv = cache[i] as? KVCacheSimple else {
+        throw MLXBackendError.missingComponent("Fast prefix requires KVCacheSimple")
       }
+      kv.state = [entry.kvStates[i].0, entry.kvStates[i].1]
     }
     return cache
   }
 
-  func buildInvariantPrefixEmbeds(speaker: String, language: String, instruction: String?)
+  func buildInvariantPrefixEmbeds(speaker: String, language: String, instruction: String?) throws
     -> MLXArray
   {
     let tc = modelConfig.talkerConfig
@@ -131,33 +171,33 @@ extension FastQwen3TTSEngine {
     let roleEmbed = talker.textProjection(
       talker.model.textEmbedding(MLXArray(roleIds).reshaped(1, -1)))
 
-    var langId = tc.codecLanguageId[language.lowercased()]
-    if let dialect = tc.spkIsDialect[speaker.lowercased()], dialect.isDialect,
-      let dName = dialect.dialectName, let dId = tc.codecLanguageId[dName]
-    {
-      langId = dId
+    // The backend already resolved any CustomVoice dialect before caching.
+    guard let langId = tc.codecLanguageId[language.lowercased()] else {
+      throw MLXBackendError.missingComponent("missing Fast language ID for \(language)")
     }
-    let codecPrefill: [Int32] =
-      if let langId {
-        [
-          Int32(tc.codecThinkId), Int32(tc.codecThinkBosId), Int32(langId),
-          Int32(tc.codecThinkEosId),
-        ]
-      } else {
-        [Int32(tc.codecNothinkId), Int32(tc.codecThinkBosId), Int32(tc.codecThinkEosId)]
+    let spkEmbed: MLXArray
+    if let reference {
+      guard speaker == "reference", instruction == nil,
+        let conditioning = reference.byLanguage[language], conditioning.codecLanguageID == langId,
+        let embedding = conditioning.speakerEmbedding
+      else {
+        throw MLXBackendError.missingComponent("missing Fast Base conditioning for \(language)")
       }
-    var codecEmbed = talker.model.codecEmbedding(MLXArray(codecPrefill).reshaped(1, -1))
-    if let spkId = tc.spkId[speaker.lowercased()]?.intValue {
-      let spkEmbed = talker.model.codecEmbedding(MLXArray([Int32(spkId)]).reshaped(1, 1))
-      codecEmbed = concatenated(
-        [codecEmbed, spkEmbed.asType(codecEmbed.dtype), codecPadEmbed, codecBosEmbed], axis: 1)
+      spkEmbed = embedding.reshaped(1, 1, -1)
+    } else if let spkId = tc.spkId[speaker.lowercased()]?.intValue {
+      spkEmbed = talker.model.codecEmbedding(MLXArray([Int32(spkId)]).reshaped(1, 1))
     } else {
-      codecEmbed = concatenated([codecEmbed, codecPadEmbed, codecBosEmbed], axis: 1)
+      throw MLXBackendError.unsupportedVoice(speaker, supported: tc.spkId.keys.sorted())
     }
-    let padCount = codecEmbed.dim(1) - 2
+    let codecPrefill = [
+      Int32(tc.codecThinkId), Int32(tc.codecThinkBosId), Int32(langId), Int32(tc.codecThinkEosId),
+    ]
+    let codec = talker.model.codecEmbedding(MLXArray(codecPrefill).reshaped(1, -1))
+    // Codec BOS belongs after the target text, not in the cached prefix.
+    let prefix = concatenated([codec, spkEmbed.asType(codec.dtype), codecPadEmbed], axis: 1)
+    let padCount = prefix.dim(1) - 1
     let padEmbeds = broadcast(ttsPadEmbed, to: [1, padCount, ttsPadEmbed.dim(-1)])
-    var combined = concatenated([padEmbeds, ttsBosEmbed], axis: 1)
-    combined = combined + codecEmbed[0..., ..<(-1), 0...]
+    let combined = concatenated([padEmbeds, ttsBosEmbed], axis: 1) + prefix
 
     if let instruction, !instruction.isEmpty {
       let instText = "<|im_start|>user\n\(instruction)<|im_end|>\n"
@@ -169,18 +209,23 @@ extension FastQwen3TTSEngine {
     return concatenated([roleEmbed, combined], axis: 1)
   }
 
-  func buildVariableTextEmbeds(text: String) -> (MLXArray, Int) {
+  func buildVariableTextEmbeds(text: String) throws -> (MLXArray, Int) {
     let chatText = "<|im_start|>assistant\n\(text)<|im_end|>\n<|im_start|>assistant\n"
     let fullIds = tokenizer.encode(text: chatText).map { Int32($0) }
     let start = min(3, fullIds.count)
     let end = max(start, fullIds.count - 5)
     let textIds = Array(fullIds[start..<end])
-    let textEmbed = talker.textProjection(
-      talker.model.textEmbedding(MLXArray(textIds).reshaped(1, -1)))
+    guard !textIds.isEmpty else {
+      throw MLXBackendError.invalidConfiguration("Fast requires nonempty target tokens")
+    }
+    var ids = MLXArray(textIds).reshaped(1, -1)
+    if let reference {
+      ids = concatenated([reference.textTokenIDs, ids], axis: 1)
+    }
+    let textEmbed = talker.textProjection(talker.model.textEmbedding(ids))
     let textAll = concatenated([textEmbed, ttsEosEmbed], axis: 1)
     let textWithCodecPad = textAll + codecPadEmbed
-    let bosStep = ttsPadEmbed + codecBosEmbed
-    let variable = concatenated([textWithCodecPad, bosStep], axis: 1)
+    let variable = concatenated([textWithCodecPad, codecPromptEmbed], axis: 1)
     return (variable, textIds.count)
   }
 }

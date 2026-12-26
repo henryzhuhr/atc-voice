@@ -193,7 +193,9 @@ func fastRotateHalf(_ x: MLXArray) -> MLXArray {
   return concatenated([-x[.ellipsis, half...], x[.ellipsis, ..<half]], axis: -1)
 }
 
-func buildRoPETable(dim: Int, maxLen: Int, base: Float, dtype: DType) -> (MLXArray, MLXArray) {
+func buildRoPETable(
+  dim: Int, maxLen: Int, base: Float, dtype: DType, ropeView: Bool = false
+) -> (MLXArray, MLXArray) {
   let arange = MLXArray(stride(from: 0, to: dim, by: 2)).asType(.float32)
   let invFreq = 1.0 / MLXArray(base).pow(arange / Float(dim))  // [dim/2]
   let pos = MLXArray(0..<maxLen).asType(.float32).reshaped(maxLen, 1)
@@ -201,5 +203,11 @@ func buildRoPETable(dim: Int, maxLen: Int, base: Float, dtype: DType) -> (MLXArr
   let emb = concatenated([freqs, freqs], axis: -1)  // [maxLen, dim]
   let cosT = MLX.cos(emb).asType(dtype).reshaped(1, maxLen, dim)
   let sinT = MLX.sin(emb).asType(dtype).reshaped(1, maxLen, dim)
+  if ropeView {
+    // Talker and CodePredictor only. Since both halves are identical, rotate
+    // the rounded sine table once to supply [-sin, sin] to every layer.
+    let shape = [1, maxLen, 2, dim / 2]
+    return (cosT.reshaped(shape), fastRotateHalf(sinT).reshaped(shape))
+  }
   return (cosT, sinT)
 }

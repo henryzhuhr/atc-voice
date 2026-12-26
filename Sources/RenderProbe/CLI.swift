@@ -21,6 +21,7 @@ enum RenderProbeCLI {
       render-probe calibrate --out <dir> [--quick] [--shade-iterations <n>]
       render-probe run --config <calibrated-config.json> --out <dir>
                        [--warmup <seconds>] [--duration <seconds>] [--fps <fps>] [--label <label>]
+                       [--stop-file <path>]
       render-probe info
       render-probe --help | --version
 
@@ -40,6 +41,8 @@ enum RenderProbeCLI {
                   --duration <s>   sampling seconds, default 60
                   --fps <fps>      pacing target, default 60
                   --label <text>   label stored in summary.json, default "baseline"
+                  --stop-file <path>  append timing and memory columns to frames.csv and finish
+                                    early when this file appears. --duration is an upper bound.
       info        Print device/system/build/default-parameter JSON (no rendering).
 
     METRICS
@@ -166,6 +169,7 @@ enum RenderProbeCLI {
     var duration = 60.0
     var fps = 60.0
     var label = "baseline"
+    var stopFile: String?
     var index = 0
     while index < args.count {
       let (name, inline) = try nextOption(args, index: &index)
@@ -185,6 +189,8 @@ enum RenderProbeCLI {
           try consumeValue(args, index: &index, inline: inline, flag: name), flag: name)
       case "--label":
         label = try consumeValue(args, index: &index, inline: inline, flag: name)
+      case "--stop-file":
+        stopFile = try consumeValue(args, index: &index, inline: inline, flag: name)
       default:
         throw RenderProbeError.invalidArguments("unknown option '\(name)' for `run`")
       }
@@ -200,7 +206,7 @@ enum RenderProbeCLI {
     }
     return RunOptions(
       configPath: config, outDir: out, warmupSeconds: warmup, durationSeconds: duration, fps: fps,
-      label: label)
+      label: label, stopFile: stopFile)
   }
 
   static func parseCalibrate(_ args: [String]) throws -> CalibrateOptions {

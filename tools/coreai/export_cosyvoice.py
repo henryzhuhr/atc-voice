@@ -11,12 +11,9 @@ import time
 import types
 from pathlib import Path
 
-import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from coreai_torch import TorchConverter, get_decomp_table
-import coreai_opt.quantization as cq
 from hyperpyyaml import load_hyperpyyaml
 
 _mu = types.ModuleType("matcha.utils")
@@ -28,15 +25,33 @@ sys.modules.update({"matcha.utils": _mu, "matcha.utils.pylogger": _mpy})
 
 sys.path.insert(0, str(Path(".local/coreai/CosyVoice").resolve()))
 sys.path.insert(0, str(Path(".local/coreai/CosyVoice/third_party/Matcha-TTS").resolve()))
-from transformers import Qwen2Config, Qwen2ForCausalLM
-Qwen2ForCausalLM.from_pretrained = classmethod(lambda cls, p, **kw: cls(Qwen2Config.from_pretrained(p)))
-
 import cosyvoice.transformer.upsample_encoder as _ue
 import cosyvoice.flow.decoder as _fd
 import cosyvoice.flow.DiT.dit as _dit
-_ue.add_optional_chunk_mask = lambda xs, masks, *args, **kwargs: masks.bool()
-_fd.add_optional_chunk_mask = lambda xs, masks, *args, **kwargs: masks.bool()
-_dit.add_optional_chunk_mask = lambda xs, masks, *args, **kwargs: masks.bool()
+from cosyvoice.utils.mask import add_optional_chunk_mask, subsequent_chunk_mask
+
+from cosyvoice_flow import add_flow_options, export_flow, export_hift, load_flow, load_hift_weights, run_variant, save_graph
+from cosyvoice_prefill import llm_inputs, run_prefill_variant
+
+
+def export_chunk_mask(xs, masks, use_dynamic_chunk, use_dynamic_left_chunk, decoding_chunk_size,
+                      static_chunk_size, num_decoding_left_chunks):
+    # The upstream eager implementation ends with a data-dependent .item() check.
+    # Swift supplies a non-empty valid prefix, hence every row sees at least key 0.
+    if not torch.compiler.is_compiling():
+        return add_optional_chunk_mask(xs, masks, use_dynamic_chunk, use_dynamic_left_chunk,
+                                       decoding_chunk_size, static_chunk_size, num_decoding_left_chunks)
+    if use_dynamic_chunk or use_dynamic_left_chunk or decoding_chunk_size or num_decoding_left_chunks != -1:
+        raise ValueError("Only static chunks with full left context are supported")
+    if static_chunk_size <= 0:
+        return masks.bool()
+    chunks = subsequent_chunk_mask(xs.shape[1], static_chunk_size, -1, xs.device)
+    return masks.bool() & chunks.unsqueeze(0)
+
+
+_ue.add_optional_chunk_mask = export_chunk_mask
+_fd.add_optional_chunk_mask = export_chunk_mask
+_dit.add_optional_chunk_mask = export_chunk_mask
 
 
 # ---------------------------------------------------------------------------
@@ -116,20 +131,31 @@ class RealSTFT(nn.Module):
 # Component A: Stateful Qwen2.5-0.5B LM
 # ---------------------------------------------------------------------------
 
+ATTENTION_PRECISIONS = ("default", "prescale", "fp32")
+
+
 class Qwen2LayerCoreAI(nn.Module):
-    def __init__(self, hidden: int, inter: int, n_heads: int, n_kv: int, head_dim: int, eps: float):
+    def __init__(self, hidden: int, inter: int, n_heads: int, n_kv: int, head_dim: int, eps: float,
+                 *, grouped_attention: bool = False, attention_precision: str = "default"):
         super().__init__()
+        if attention_precision not in ATTENTION_PRECISIONS:
+            raise ValueError(f"Unknown attention precision: {attention_precision}")
+        self.grouped_attention = grouped_attention
+        self.attention_precision = attention_precision
         self.n_heads = n_heads
         self.n_kv = n_kv
         self.head_dim = head_dim
         self.rep = n_heads // n_kv
         self.scale = 1.0 / math.sqrt(head_dim)
+        self.qkv_proj = None
         self.q_proj = nn.Linear(hidden, n_heads * head_dim, bias=True)
         self.k_proj = nn.Linear(hidden, n_kv * head_dim, bias=True)
         self.v_proj = nn.Linear(hidden, n_kv * head_dim, bias=True)
         self.o_proj = nn.Linear(n_heads * head_dim, hidden, bias=False)
         self.input_layernorm = RMSNorm(hidden, eps)
         self.post_attention_layernorm = RMSNorm(hidden, eps)
+        self.inter = inter
+        self.gate_up_proj = None
         self.gate_proj = nn.Linear(hidden, inter, bias=False)
         self.up_proj = nn.Linear(hidden, inter, bias=False)
         self.down_proj = nn.Linear(inter, hidden, bias=False)
@@ -137,10 +163,16 @@ class Qwen2LayerCoreAI(nn.Module):
     def forward_step(self, x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor,
                      k_slice: torch.Tensor, v_slice: torch.Tensor, idx: torch.Tensor,
                      attn_mask: torch.Tensor):
+        steps = x.shape[1]
         h = self.input_layernorm(x)
-        q = self.q_proj(h).view(1, 1, self.n_heads, self.head_dim).transpose(1, 2)
-        k = self.k_proj(h).view(1, 1, self.n_kv, self.head_dim).transpose(1, 2)
-        v = self.v_proj(h).view(1, 1, self.n_kv, self.head_dim).transpose(1, 2)
+        if self.qkv_proj is None:
+            q, k, v = self.q_proj(h), self.k_proj(h), self.v_proj(h)
+        else:
+            kv_width = self.n_kv * self.head_dim
+            q, k, v = self.qkv_proj(h).split([self.n_heads * self.head_dim, kv_width, kv_width], dim=-1)
+        q = q.view(1, steps, self.n_heads, self.head_dim).transpose(1, 2)
+        k = k.view(1, steps, self.n_kv, self.head_dim).transpose(1, 2)
+        v = v.view(1, steps, self.n_kv, self.head_dim).transpose(1, 2)
 
         q = q * cos + rotate_half(q) * sin
         k = k * cos + rotate_half(k) * sin
@@ -148,28 +180,54 @@ class Qwen2LayerCoreAI(nn.Module):
         k_new = k_slice.index_copy(2, idx, k)
         v_new = v_slice.index_copy(2, idx, v)
 
-        k_exp = k_new.repeat_interleave(self.rep, dim=1)
-        v_exp = v_new.repeat_interleave(self.rep, dim=1)
-
-        scores = torch.matmul(q, k_exp.transpose(-1, -2)) * self.scale + attn_mask
-        probs = torch.softmax(scores.float(), dim=-1).to(x.dtype)
-        attn_out = torch.matmul(probs, v_exp).transpose(1, 2).contiguous().view(1, 1, self.n_heads * self.head_dim)
+        if self.grouped_attention:
+            # Adjacent Q heads share one KV head. Fold those heads into the
+            # matrix rows, restoring the time axis for the per-query causal mask.
+            q = q.reshape(1, self.n_kv, self.rep * steps, self.head_dim)
+        else:
+            k_new = k_new.repeat_interleave(self.rep, dim=1)
+            v_new = v_new.repeat_interleave(self.rep, dim=1)
+        # An unscaled QK product may overflow FP16 even when its scaled value fits.
+        if self.attention_precision == "prescale":
+            scores = torch.matmul(q * self.scale, k_new.transpose(-1, -2))
+        elif self.attention_precision == "fp32":
+            scores = torch.matmul(q.float(), k_new.float().transpose(-1, -2)) * self.scale
+        else:
+            scores = torch.matmul(q, k_new.transpose(-1, -2)) * self.scale
+        if self.grouped_attention:
+            scores = scores.reshape(1, self.n_heads, steps, k_new.shape[2])
+        probs = torch.softmax((scores + attn_mask).float(), dim=-1).to(x.dtype)
+        if self.grouped_attention:
+            probs = probs.reshape(1, self.n_kv, self.rep * steps, k_new.shape[2])
+        out = torch.matmul(probs, v_new)
+        if self.grouped_attention:
+            out = out.reshape(1, self.n_heads, steps, self.head_dim)
+        attn_out = out.transpose(1, 2).contiguous().view(1, steps, self.n_heads * self.head_dim)
         x = x + self.o_proj(attn_out)
         hn = self.post_attention_layernorm(x)
-        x = x + self.down_proj(F.silu(self.gate_proj(hn)) * self.up_proj(hn))
+        if self.gate_up_proj is None:
+            gate, up = self.gate_proj(hn), self.up_proj(hn)
+        else:
+            gate, up = self.gate_up_proj(hn).split([self.inter, self.inter], dim=-1)
+        x = x + self.down_proj(F.silu(gate) * up)
         return x, k, v
 
 
 class CosyVoiceLLMCoreAI(nn.Module):
-    def __init__(self, qcfg, vocab_out: int, decoder_bias: bool, max_len: int = 512):
+    def __init__(self, qcfg, vocab_out: int, decoder_bias: bool, max_len: int = 512,
+                 *, grouped_attention: bool = False, attention_precision: str = "default"):
         super().__init__()
+        self.attention_precision = attention_precision
         self.num_layers = qcfg.num_hidden_layers
         h = qcfg.hidden_size
         nq = qcfg.num_attention_heads
         nkv = qcfg.num_key_value_heads
+        if min(h, nq, nkv) <= 0 or nq % nkv or h % (2 * nq):
+            raise ValueError("Expected whole groups of Q heads per KV head and an even RoPE head dimension")
         hd = h // nq
         self.layers = nn.ModuleList([
-            Qwen2LayerCoreAI(h, qcfg.intermediate_size, nq, nkv, hd, qcfg.rms_norm_eps)
+            Qwen2LayerCoreAI(h, qcfg.intermediate_size, nq, nkv, hd, qcfg.rms_norm_eps,
+                             grouped_attention=grouped_attention, attention_precision=attention_precision)
             for _ in range(self.num_layers)
         ])
         self.norm = RMSNorm(h, qcfg.rms_norm_eps)
@@ -182,68 +240,83 @@ class CosyVoiceLLMCoreAI(nn.Module):
         self.register_buffer("v_cache", torch.zeros(self.num_layers, nkv, max_len, hd, dtype=torch.float16))
 
     def forward(self, x: torch.Tensor, pos: torch.Tensor, attn_mask: torch.Tensor):
+        steps = x.shape[1]
         idx = pos.long()
         h = x.half()
-        mask_h = attn_mask.half()
-        cos = self.cos_table.index_select(0, idx).view(1, 1, 1, -1)
-        sin = self.sin_table.index_select(0, idx).view(1, 1, 1, -1)
+        mask = attn_mask.float() if self.attention_precision == "fp32" else attn_mask.half()
+        cos = self.cos_table.index_select(0, idx).view(1, 1, steps, -1)
+        sin = self.sin_table.index_select(0, idx).view(1, 1, steps, -1)
         ks, vs = [], []
         for i in range(self.num_layers):
             h, k_i, v_i = self.layers[i].forward_step(
-                h, cos, sin, self.k_cache[i:i + 1], self.v_cache[i:i + 1], idx, mask_h
+                h, cos, sin, self.k_cache[i:i + 1], self.v_cache[i:i + 1], idx, mask
             )
             ks.append(k_i)
             vs.append(v_i)
         self.k_cache.index_copy_(2, idx, torch.cat(ks, dim=0))
         self.v_cache.index_copy_(2, idx, torch.cat(vs, dim=0))
+        if steps > 1:
+            h = h[:, -1:, :]
         return self.llm_decoder(self.norm(h)).squeeze(1).float()
 
 
-# ---------------------------------------------------------------------------
-# Component B: Flow Encoder & Estimator Wrappers
-# ---------------------------------------------------------------------------
+@torch.no_grad()
+def fuse_llm_projections(model):
+    """Pack output rows after strict loading. Each [1, 64] INT8 block stays within its original row."""
+    def pack(*projections):
+        first = projections[0]
+        bias = first.bias is not None
+        if any((proj.bias is not None) != bias or proj.in_features != first.in_features for proj in projections):
+            raise ValueError("Incompatible projection inputs or biases")
+        rows = sum(proj.out_features for proj in projections)
+        packed = nn.Linear(first.in_features, rows, bias=bias, device="meta")
+        packed.weight = nn.Parameter(torch.cat([proj.weight for proj in projections]))
+        if bias:
+            packed.bias = nn.Parameter(torch.cat([proj.bias for proj in projections]))
+        return packed.eval()
 
-class FlowEncoderWrapper(nn.Module):
-    def __init__(self, flow, ver: int):
-        super().__init__()
-        self.ver = ver
-        self.input_embedding = flow.input_embedding
-        self.spk_embed_affine_layer = flow.spk_embed_affine_layer
-        self.token_mel_ratio = flow.token_mel_ratio
-        if ver == 2:
-            self.encoder = flow.encoder
-            self.encoder_proj = flow.encoder_proj
-        else:
-            self.pre_lookahead_layer = flow.pre_lookahead_layer
-
-    def forward(self, tokens: torch.Tensor, token_mask: torch.Tensor, spk_emb: torch.Tensor):
-        # tokens: [1, T_tok] int32, token_mask: [1, T_tok] fp32, spk_emb: [1, 192] fp32
-        spk_norm = F.normalize(spk_emb, dim=1)
-        spk_proj = self.spk_embed_affine_layer(spk_norm)  # [1, 80]
-        tok_emb = self.input_embedding(tokens.long()) * token_mask.unsqueeze(-1)
-        if self.ver == 2:
-            tok_len = token_mask.sum(dim=1).to(torch.int32)
-            h, _ = self.encoder(tok_emb, tok_len, streaming=False)
-            h = self.encoder_proj(h)
-        else:
-            h = self.pre_lookahead_layer(tok_emb)
-            h = h.repeat_interleave(self.token_mel_ratio, dim=1)
-        return h.transpose(1, 2).contiguous().float(), spk_proj.float()
+    for layer in model.layers:
+        layer.qkv_proj = pack(layer.q_proj, layer.k_proj, layer.v_proj)
+        layer.gate_up_proj = pack(layer.gate_proj, layer.up_proj)
+        del layer.q_proj, layer.k_proj, layer.v_proj, layer.gate_proj, layer.up_proj
 
 
-class FlowEstimatorWrapper(nn.Module):
-    def __init__(self, estimator: nn.Module, use_fp16: bool = True):
-        super().__init__()
-        self.estimator = estimator
-        self.use_fp16 = use_fp16
+def quantized_llm(qcfg, state, ver, *, grouped_attention=False, fuse_projections=False,
+                  attention_precision="default"):
+    """Use one INT8 per-block-64 model for all static sequence lengths."""
+    import coreai_opt.quantization as cq
 
-    def forward(self, x: torch.Tensor, mask: torch.Tensor, mu: torch.Tensor,
-                t: torch.Tensor, spks: torch.Tensor, cond: torch.Tensor) -> torch.Tensor:
-        if self.use_fp16:
-            return self.estimator(
-                x.half(), mask.half(), mu.half(), t.half(), spks.half(), cond.half(), streaming=False
-            ).float()
-        return self.estimator(x, mask, mu, t, spks, cond, streaming=False).float()
+    vocab_out = state["llm_decoder.weight"].shape[0]
+    model = CosyVoiceLLMCoreAI(qcfg, vocab_out, decoder_bias=(ver == 2), max_len=512,
+                               grouped_attention=grouped_attention, attention_precision=attention_precision).eval()
+    weights = {}
+    for k, v in state.items():
+        if k.startswith("llm.model.model.layers."):
+            name = k[len("llm.model.model."):].replace("self_attn.", "").replace("mlp.", "")
+            weights[name] = v
+        elif k == "llm.model.model.norm.weight":
+            weights["norm.weight"] = v
+        elif k.startswith("llm_decoder."):
+            weights[k] = v
+    missing, unexpected = model.load_state_dict(weights, strict=False)
+    if set(missing) != {"cos_table", "sin_table", "k_cache", "v_cache"} or unexpected:
+        raise ValueError(f"Unexpected LLM checkpoint keys: missing={missing}, extra={unexpected}")
+    model.half()
+    if fuse_projections:
+        fuse_llm_projections(model)
+    w_spec = cq.QuantizationSpec(dtype=torch.int8, granularity={"type": "per_block", "block_size": [1, 64]})
+    q_cfg = cq.QuantizerConfig(
+        global_config=cq.ModuleQuantizerConfig(op_input_spec=None, op_output_spec=None, op_state_spec={"weight": w_spec}),
+        execution_mode=cq.ExecutionMode.EAGER,
+    )
+    quantizer = cq.Quantizer(model, q_cfg)
+    example = llm_inputs(torch.randn(1, 1, qcfg.hidden_size), 0, 512)
+    quantizer.prepare(tuple(example.values()))
+    llm_q = quantizer.finalize()
+    # prepare() ran an eager forward pass. Start each comparison and export with clean states.
+    llm_q.k_cache.zero_()
+    llm_q.v_cache.zero_()
+    return llm_q
 
 
 # ---------------------------------------------------------------------------
@@ -326,7 +399,18 @@ class HiFTCoreAIWrapper(nn.Module):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--version", type=int, choices=[2, 3], required=True)
-    ap.add_argument("--only", choices=["all", "meta", "llm", "flow_enc", "flow_est", "hift"], default="all")
+    ap.add_argument("--only", choices=["all", "meta", "llm", "flow", "flow_enc", "flow_est", "hift"], default="all")
+    ap.add_argument("--prefill-block", type=int, choices=[16, 32],
+                    help="--only llm --out-dir NEW: add one static prefill graph alongside decode_step")
+    ap.add_argument("--grouped-attention", action="store_true",
+                    help="with --prefill-block: group query heads for both entry points without expanding KV")
+    ap.add_argument("--attention-precision", choices=ATTENTION_PRECISIONS, default="default",
+                    help="with --prefill-block: scale Q before the FP16 product (prescale) or use FP32 "
+                         "for QK, mask addition and softmax (fp32). KV and value aggregation stay FP16")
+    ap.add_argument("--fuse-projections", action="store_true",
+                    help="with --prefill-block: pack QKV and gate/up output rows before INT8 quantization")
+    ap.add_argument("--base-dir", type=Path, help="reuse non-LLM assets from this compatible CosyVoice export")
+    add_flow_options(ap)
     args = ap.parse_args()
     ver = args.version
     only = args.only
@@ -342,10 +426,39 @@ def main():
         yaml_path = mdir / "cosyvoice3.yaml"
         llm_pt = mdir / "llm.rl.pt"
 
+    flow_options = (args.report or args.causal_flow or args.flow_token_buckets or args.flow_est_precision
+                    or args.hift_mel_buckets or args.verify_saved or args.saved_report or args.hift_probe_mel
+                    or args.hift_verification_device or args.verification_device != "auto")
+    if (args.prefill_block or args.base_dir or args.grouped_attention or args.fuse_projections
+            or args.attention_precision != "default" or (only == "llm" and args.out_dir)):
+        if only != "llm" or not args.out_dir or not args.prefill_block or flow_options:
+            ap.error("Use --only llm --prefill-block 16|32 --out-dir NEW [--base-dir BASE] without Flow options")
+        return run_prefill_variant(ver, mdir, llm_pt, args.base_dir or out_dir, args.out_dir,
+                                   args.prefill_block, quantized_llm, grouped_attention=args.grouped_attention,
+                                   fuse_projections=args.fuse_projections, attention_precision=args.attention_precision)
+
+    yaml_text = yaml_path.read_text().split("# gan related module")[0]
+    flow_only = only in ("flow", "flow_enc", "flow_est")
+    if args.out_dir:
+        if not flow_only:
+            ap.error("--out-dir is for a standalone Flow variant (--only flow, flow_enc or flow_est)")
+        return run_variant(args, mdir, out_dir, yaml_text, hift_wrapper=HiFTCoreAIWrapper)
+    if flow_options:
+        ap.error("Flow experiments require a fresh --out-dir")
     out_dir.mkdir(parents=True, exist_ok=True)
-    yaml_text = yaml_path.read_text()
-    if "# gan related module" in yaml_text:
-        yaml_text = yaml_text.split("# gan related module")[0]
+    targets = {"flow_enc", "flow_est"} if only == "flow" else {only}
+    if only == "all":
+        targets = {"meta", "llm", "flow_enc", "flow_est", "hift"}
+    for target in targets:
+        path = out_dir / ("config.json" if target == "meta" else f"{target}.aimodel")
+        if path.exists() or path.is_symlink():
+            ap.error(f"Refusing to overwrite {path}. For a Flow variant use --out-dir.")
+    if flow_only:
+        flow = load_flow(mdir, yaml_text)
+        return export_flow(flow, ver, only, out_dir)
+
+    from transformers import Qwen2Config, Qwen2ForCausalLM
+    Qwen2ForCausalLM.from_pretrained = classmethod(lambda cls, p, **kw: cls(Qwen2Config.from_pretrained(p)))
     configs = load_hyperpyyaml(io.StringIO(yaml_text), overrides={"qwen_pretrain_path": str(mdir / "CosyVoice-BlankEN")})
 
     llm = configs["llm"].eval()
@@ -354,12 +467,7 @@ def main():
 
     llm.load_state_dict(torch.load(llm_pt, map_location="cpu", weights_only=True), strict=True)
     flow.load_state_dict(torch.load(mdir / "flow.pt", map_location="cpu", weights_only=True), strict=True)
-    hift_sd = {k: v for k, v in torch.load(mdir / "hift.pt", map_location="cpu", weights_only=True).items() if "disc" not in k}
-    hift.load_state_dict(hift_sd, strict=True)
-    from torch.nn.utils.parametrize import is_parametrized, remove_parametrizations
-    for m in hift.modules():
-        if is_parametrized(m, "weight"):
-            remove_parametrizations(m, "weight")
+    load_hift_weights(hift, mdir / "hift.pt")
 
     # 1. Config, Tokenizer & Binary Embeddings
     qcfg = llm.llm.model.config
@@ -403,72 +511,18 @@ def main():
             )
         print(f"[OK] v{ver}: Saved config, tokenizer & embeddings")
 
-    decomp = get_decomp_table()
-    w_spec = cq.QuantizationSpec(dtype=torch.int8, granularity={"type": "per_block", "block_size": [1, 64]})
-    q_cfg = cq.QuantizerConfig(
-        global_config=cq.ModuleQuantizerConfig(op_input_spec=None, op_output_spec=None, op_state_spec={"weight": w_spec}),
-        execution_mode=cq.ExecutionMode.EAGER,
-    )
-
     # 2. Export LLM (INT8 per-block-64)
     if only in ("all", "llm"):
         t0 = time.perf_counter()
-        llm_core = CosyVoiceLLMCoreAI(qcfg, vocab_out, decoder_bias=(ver == 2), max_len=512).eval()
-        l_sd = {}
-        for k, v in llm.state_dict().items():
-            if k.startswith("llm.model.model.layers."):
-                nk = k[len("llm.model.model."):].replace("self_attn.", "").replace("mlp.", "")
-                l_sd[nk] = v
-            elif k == "llm.model.model.norm.weight":
-                l_sd["norm.weight"] = v
-            elif k.startswith("llm_decoder."):
-                l_sd[k] = v
-        llm_core.load_state_dict(l_sd, strict=False)
-        llm_core.half()
-
-        ex_l = (torch.randn(1, 1, qcfg.hidden_size), torch.tensor([0], dtype=torch.int32), torch.zeros(1, 1, 1, 512))
-        ql = cq.Quantizer(llm_core, q_cfg)
-        ql.prepare(ex_l)
-        llm_q = ql.finalize()
-        ep_l = torch.export.export(llm_q, ex_l).run_decompositions(decomp)
-        TorchConverter().add_exported_program(
-            ep_l, input_names=["x", "pos", "attn_mask"], output_names=["logits"], entrypoint_name="decode_step"
-        ).to_coreai().save_asset(out_dir / "llm.aimodel")
+        llm_q = quantized_llm(qcfg, llm.state_dict(), ver)
+        inputs = llm_inputs(torch.randn(1, 1, qcfg.hidden_size), 0, 512)
+        save_graph(llm_q, {"decode_step": inputs}, ["logits"], out_dir / "llm.aimodel")
+        del llm_q
         print(f"[OK] v{ver}: Saved llm.aimodel in {time.perf_counter() - t0:.1f}s")
 
-    # 3. Export Flow Encoder
-    if only in ("all", "flow_enc"):
-        t1 = time.perf_counter()
-        fenc = FlowEncoderWrapper(flow, ver).eval()
-        fenc_conv = TorchConverter()
-        for T_tok in (256, 384):
-            ex_fe = (torch.zeros((1, T_tok), dtype=torch.int32), torch.ones((1, T_tok), dtype=torch.float32), torch.randn(1, 192))
-            ep_fe = torch.export.export(fenc, ex_fe).run_decompositions(decomp)
-            fenc_conv.add_exported_program(
-                ep_fe, input_names=["tokens", "token_mask", "spk_emb"], output_names=["mu", "spk_proj"], entrypoint_name=f"enc_{T_tok}"
-            )
-        fenc_conv.to_coreai().save_asset(out_dir / "flow_enc.aimodel")
-        print(f"[OK] v{ver}: Saved flow_enc.aimodel in {time.perf_counter() - t1:.1f}s")
-
-    # 4. Export Flow Estimator (unquantized FP16 for v2 U-Net, FP32 for v3 DiT)
-    if only in ("all", "flow_est"):
-        t2 = time.perf_counter()
-        use_fp16 = (ver == 2)
-        fest = FlowEstimatorWrapper(flow.decoder.estimator, use_fp16=use_fp16).eval()
-        if use_fp16:
-            fest = fest.half()
-        fest_conv = TorchConverter()
-        for L_mel in (512, 768):
-            ex_est = (
-                torch.randn(2, 80, L_mel), torch.ones(2, 1, L_mel), torch.randn(2, 80, L_mel),
-                torch.zeros(2), torch.randn(2, 80), torch.randn(2, 80, L_mel)
-            )
-            ep_est = torch.export.export(fest, ex_est).run_decompositions(decomp)
-            fest_conv.add_exported_program(
-                ep_est, input_names=["x", "mask", "mu", "t", "spks", "cond"], output_names=["dphi_dt"], entrypoint_name=f"est_{L_mel}"
-            )
-        fest_conv.to_coreai().save_asset(out_dir / "flow_est.aimodel")
-        print(f"[OK] v{ver}: Saved flow_est.aimodel ({'fp16' if use_fp16 else 'fp32'}) in {time.perf_counter() - t2:.1f}s")
+    # 3–4. Export the baseline Flow encoder and estimator.
+    if only == "all":
+        export_flow(flow, ver, "flow", out_dir)
 
     # 5. Export HiFT
     if only in ("all", "hift"):
@@ -477,14 +531,7 @@ def main():
         with torch.no_grad():
             test_wav = hift_wrap(torch.randn(1, 80, 64))
             assert test_wav.shape == (1, 64 * 480) and torch.isfinite(test_wav).all(), f"HiFT sanity failed: {test_wav.shape}"
-        hift_conv = TorchConverter()
-        for L_mel in (256, 512):
-            ex_h = (torch.randn(1, 80, L_mel),)
-            ep_h = torch.export.export(hift_wrap, ex_h).run_decompositions(decomp)
-            hift_conv.add_exported_program(
-                ep_h, input_names=["mel"], output_names=["audio"], entrypoint_name=f"hift_{L_mel}"
-            )
-        hift_conv.to_coreai().save_asset(out_dir / "hift.aimodel")
+        export_hift(hift_wrap, out_dir)
         print(f"[OK] v{ver}: Saved hift.aimodel in {time.perf_counter() - t3:.1f}s")
 
 

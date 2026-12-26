@@ -126,7 +126,9 @@ enum ProbeRunner {
 
     // ---- frames.csv (streamed every second; header written up front) ----
     let framesURL = outURL.appendingPathComponent("frames.csv")
-    let csvHeader = Data((RenderProbeVersion.frameCsvHeader + "\n").utf8)
+    let timingHeader = options.stopFile == nil ? "" :
+      ",tick_index,start_ticks,end_ticks,memory_ticks,allocated_bytes,rss_bytes,footprint_bytes"
+    let csvHeader = Data((RenderProbeVersion.frameCsvHeader + timingHeader + "\n").utf8)
     do {
       try csvHeader.write(to: framesURL, options: .atomic)
     } catch {
@@ -158,9 +160,15 @@ enum ProbeRunner {
         fps: options.fps,
         warmupFrames: warmupFrames,
         expectedFrames: expectedFrames,
-        onSample: { record in
+        stopFile: options.stopFile,
+        onSample: { record, timing in
           csvBuffer +=
-            "\(record.frameIndex),\(formatFixed(record.wallMs, 4)),\(formatFixed(record.intervalMs, 4)),\(formatFixed(record.gpuMs, 4))\n"
+            "\(record.frameIndex),\(formatFixed(record.wallMs, 4)),\(formatFixed(record.intervalMs, 4)),\(formatFixed(record.gpuMs, 4))"
+          if let timing {
+            csvBuffer +=
+              ",\(record.tickIndex),\(timing.startTicks),\(timing.endTicks),\(timing.memoryTicks),\(timing.allocatedBytes),\(timing.memory.residentBytes),\(timing.memory.physicalFootprintBytes)"
+          }
+          csvBuffer += "\n"
           progressCount += 1
           if progressCount % 30 == 0 {
             if let data = csvBuffer.data(using: .utf8) {
@@ -218,10 +226,11 @@ enum ProbeRunner {
     let medianInRange: Bool? =
       (gpuP50 >= config.targets.gpuMsMedianMin && gpuP50 <= config.targets.gpuMsMedianMax)
 
+    let sampleFrequency = options.stopFile == nil ? "every 30 sampled frames" : "every sampled frame"
     let memory = MemorySummary(
       metric: "MTLDevice.currentAllocatedSize",
       measurementPoints:
-        "before allocation (device baseline), after all Metal resources are created (scene setup), after warmup, every 30 sampled frames, and at measurement end; process RSS/phys_footprint read from task_info(TASK_VM_INFO)",
+        "before allocation (device baseline), after all Metal resources are created (scene setup), after warmup, \(sampleFrequency), and at measurement end; process RSS/phys_footprint read from task_info(TASK_VM_INFO)",
       allocatedBytesBefore: scene.allocatedBeforeBytes,
       allocatedBytesAfterAllocation: scene.allocatedAfterAllocationBytes,
       allocatedBytesAfterWarmup: result.allocatedAfterWarmupBytes,
@@ -317,7 +326,10 @@ enum ProbeRunner {
         runFinishedAt: iso8601String(Date()),
         timeZone: TimeZone.current.identifier,
         unixEpochMeasurementStart: result.measurementStartedAt.timeIntervalSince1970,
-        unixEpochMeasurementEnd: result.measurementEndedAt.timeIntervalSince1970
+        unixEpochMeasurementEnd: result.measurementEndedAt.timeIntervalSince1970,
+        measurementStartTicks: result.measurementStartTicks,
+        measurementEndTicks: result.measurementEndTicks,
+        tickPeriodTicks: result.tickPeriodTicks
       )
     )
 

@@ -216,6 +216,11 @@ public struct RunRecord: Codable, Sendable {
   public var error: String?
   public var audioPath: String
   public var chunksPath: String
+  public var startUptimeNs: UInt64?
+  public var endUptimeNs: UInt64?
+  public var footprintMB: Double?
+  public var thermalState: String?
+  public var deliveryMode: String?
 
   public init(
     runID: String, configID: String, backend: String, modelID: String, modelRevision: String,

@@ -2660,7 +2660,7 @@
           "spoken": "幺两洞洞米",
           "leading_zero": false,
           "pending": true,
-          "note": "“幺两洞洞米”读法待确认（docs/corpus.md 第52行）；1200 的两位 0 在中间，按原文读“洞洞”，不是前导零。"
+          "note": "1200 的两个 0 在末尾，按原文读“洞洞”。读法待审校。"
         }
       ],
       "leading_zero_map": [],

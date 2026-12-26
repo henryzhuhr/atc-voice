@@ -7,6 +7,7 @@ public enum CSV {
     "streaming", "first_chunk_ms", "first_speech_block_ms", "speech_onset_ms", "leading_silence_ms",
     "buffer_ready_ms", "total_ms", "samples", "sample_rate", "channels", "rtf", "underruns",
     "chunk_count", "rss_mb", "peak_rss_mb", "error", "audio_path", "chunks_path",
+    "start_uptime_ns", "end_uptime_ns", "footprint_mb", "thermal_state", "delivery_mode",
   ]
 
   public static func escape(_ field: String) -> String {
@@ -31,6 +32,8 @@ public enum CSV {
       String(r.samples), String(r.sampleRate), String(r.channels), number(r.rtf, 6),
       r.underruns.map(String.init) ?? "", String(r.chunkCount),
       number(r.rssMB, 3), number(r.peakRSSMB, 3), r.error ?? "", r.audioPath, r.chunksPath,
+      r.startUptimeNs.map(String.init) ?? "", r.endUptimeNs.map(String.init) ?? "",
+      number(r.footprintMB, 3), r.thermalState ?? "", r.deliveryMode ?? "",
     ]
   }
 
@@ -40,7 +43,14 @@ public enum CSV {
 
   public static func ensureHeader(at url: URL) throws {
     let fm = FileManager.default
-    if !fm.fileExists(atPath: url.path) {
+    if fm.fileExists(atPath: url.path) {
+      let file = try FileHandle(forReadingFrom: url)
+      defer { try? file.close() }
+      let expected = Data((runHeader.joined(separator: ",") + "\n").utf8)
+      guard try file.read(upToCount: expected.count) == expected else {
+        throw CorpusError.message("CSV header differs, use a new output directory: \(url.path)")
+      }
+    } else {
       try FileManager.default.createDirectory(
         at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
       try (runHeader.map(escape).joined(separator: ",") + "\n").write(

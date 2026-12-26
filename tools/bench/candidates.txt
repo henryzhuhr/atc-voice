@@ -1,0 +1,25 @@
+# 固定 20 句。各行是 compare.py 参数，重跑前换用新的运行名。
+
+# Kokoro 82M，修正后的同一声线
+kokoro repeat-kr -p voice=zm_yunjian -p pronunciation=sandhi -p encoder_path=.local/coreai/kokoro-masked/kokoro_encoder.aimodel -p decoder_path=.local/coreai/kokoro-masked-decoder/kokoro_decoder.aimodel --phase formal
+kokoro repeat-krz -p voice=zm_yunjian -p pronunciation=sandhi -p encoder_path=.local/coreai/kokoro-masked/kokoro_encoder.aimodel -p decoder_path=.local/coreai/kokoro-masked-decoder/kokoro_decoder.aimodel -p speed=1.15 --phase formal
+kokoro repeat-kmp -p voice=zm_yunjian -p pronunciation=sandhi -p encoder_path=.local/coreai/kokoro-masked/kokoro_encoder.aimodel -p decoder_path=.local/coreai/kokoro-masked-decoder-mixed/kokoro_decoder.aimodel --phase formal
+kokoro-mlx repeat-kl -p voice=zm_yunjian -p pronunciation=sandhi -p cache_limit_mb=64 --phase formal
+kokoro repeat-krc -p voice=zm_yunjian -p pronunciation=sandhi -p encoder_path=.local/coreai/kokoro-masked/kokoro_encoder.aimodel -p decoder_path=.local/coreai/kokoro-masked-decoder/kokoro_decoder.aimodel -p segmentation=clauses --stream --phase formal
+
+# Qwen3-TTS，Swift MLX 自定义声线及参考音
+mlx repeat-aq4 -p engine=fast -p voice=Vivian -p fast_compact_prefix=true -p fast_frame_multiplier=12 -p model_path=.local/three-models/mlx/0.6B-CustomVoice-4bit --stream -p streaming_interval=0.16 -p fast_steady_frames=8 --phase formal
+mlx repeat-qt16-12-6 -p engine=fast -p voice=Vivian -p fast_compact_prefix=true -p fast_frame_multiplier=12 -p model_path=.local/three-models/mlx/0.6B-CustomVoice-4bit --stream -p streaming_interval=0.16 -p fast_steady_frames=6 -p fast_initial_frames=12 --phase formal
+mlx repeat-v174 -p 'voice=Vivian, 用自然的普通话快速清晰地播报空管指令，不拖音。' -p engine=fast -p fast_compact_prefix=true -p fast_frame_multiplier=12 -p model_path=.local/three-models/mlx/1.7B-CustomVoice-4bit --stream -p streaming_interval=0.24 --phase formal
+mlx repeat-aq17 -p 'voice=Vivian, 用自然的普通话快速清晰地播报空管指令，不拖音。' -p engine=fast -p fast_compact_prefix=true -p fast_frame_multiplier=12 -p model_path=.local/three-models/mlx/1.7B-CustomVoice-4bit --stream -p streaming_interval=0.16 -p fast_steady_frames=5 --phase formal
+mlx repeat-b6 -p engine=fast -p model_path=.local/three-models/mlx/0.6B-Base-8bit -p ref_audio=.local/three-models/reference/short.wav -p 'ref_text=Good day. Good morning. Good evening.' -p fast_compact_prefix=true -p fast_frame_multiplier=12 --stream -p streaming_interval=0.24 --phase formal
+mlx repeat-b17 -p engine=fast -p model_path=.local/three-models/mlx/1.7B-Base-8bit -p ref_audio=.local/three-models/reference/short.wav -p 'ref_text=Good day. Good morning. Good evening.' -p fast_compact_prefix=true -p fast_frame_multiplier=12 --stream -p streaming_interval=0.24 --phase formal
+
+# Qwen3-TTS，Core ML 与 Core AI
+coreml repeat-an --stream -p compute=cpuAndNeuralEngine --phase formal
+qwen3 repeat-qal -p base_dir=.local/coreai/qwen3-v3-long -p max_tokens=192 -p decoder=cpu --phase formal
+
+# CosyVoice，3.06 秒参考音，整句与前缀重算
+cosyvoice2 repeat-cv2 -p base_dir=.local/coreai/cosyvoice2-long-p16-gf -p prefill_block=16 -p sampler=top25 -p steps=3 -p voice=short --phase formal
+cosyvoice3 repeat-cv3 -p base_dir=.local/coreai/cosyvoice3-long-p16-gf -p prefill_block=16 -p sampler=top25 -p steps=3 -p voice=short --phase formal
+cosyvoice2 repeat-ccl -p voice=short --stream -p base_dir=.local/coreai/cosyvoice2-causal-long-p16-gf -p steps=3 -p chunk_tokens=25 -p sampler=top25 -p prefill_block=16 -p chunk_policy=growing --phase formal

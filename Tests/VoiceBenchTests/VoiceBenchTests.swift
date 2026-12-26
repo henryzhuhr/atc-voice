@@ -103,6 +103,18 @@ final class MeasurementTests: XCTestCase {
     XCTAssertEqual(r.samples, 0)
   }
 
+  func testSubsampleGapIsNotHiddenByRoundingPerArrival() {
+    let chunks = [
+      ChunkEvent(index: 0, arrivalMs: 0, samples: 200, sampleRate: 1000, cumulativeSamples: 200),
+      ChunkEvent(index: 1, arrivalMs: 95.8, samples: 30, sampleRate: 1000, cumulativeSamples: 230),
+      ChunkEvent(index: 2, arrivalMs: 230.5, samples: 30, sampleRate: 1000, cumulativeSamples: 260),
+    ]
+    XCTAssertEqual(
+      SpeechMeasurement.simulateUnderruns(
+        chunks: chunks, onsetIndex: 0, totalSamples: 260, sampleRate: 1000, bufferReadyMs: 0),
+      1)
+  }
+
   func testUnderrunSimulationGap() {
     let chunks = [
       ChunkEvent(index: 0, arrivalMs: 0, samples: 300, sampleRate: 1000, cumulativeSamples: 300),
@@ -225,6 +237,27 @@ final class FileFormatTests: XCTestCase {
     XCTAssertEqual(parsed[0], fields)
   }
 
+  func testNonFinitePCMRejectedBeforeArchiving() {
+    let block = ChunkEvent(
+      index: 0, arrivalMs: 10, samples: 1000, sampleRate: 24000, cumulativeSamples: 1000)
+    var pcm = [Float](repeating: 0.5, count: 1000)
+    for value in [Float.nan, .infinity, -.infinity] {
+      pcm[990] = value
+      let result = SpeechMeasurement.analyze(
+        samples: pcm, chunks: [block], totalMs: 10, streamRequested: false)
+      XCTAssertEqual(result.status, "nonfinite")
+      XCTAssertNil(result.rtf)
+    }
+  }
+
+  func testDoNotAppendNewRowsToOldCSVSchema() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: url) }
+    try "run_id,total_ms\nold,5\n".write(to: url, atomically: true, encoding: .utf8)
+    XCTAssertThrowsError(try CSV.ensureHeader(at: url))
+    XCTAssertEqual(try CSV.read(url).count, 2)
+  }
+
   func testCSVHeaderMatchesRowWidth() {
     var r = RunRecord(
       runID: "r", configID: "c", backend: "b", modelID: "m", modelRevision: "rev",
@@ -279,6 +312,10 @@ final class RunnerTests: XCTestCase {
     XCTAssertEqual(records.count, 2)
     XCTAssertEqual(records[0].sampleID, "Z1")
     XCTAssertEqual(records[0].status, "ok")
+    let start = try XCTUnwrap(records[0].startUptimeNs)
+    let end = try XCTUnwrap(records[0].endUptimeNs)
+    XCTAssertGreaterThanOrEqual(end, start)
+    XCTAssertEqual(Double(end - start) / 1e6, records[0].totalMs, accuracy: 0.001)
     XCTAssertEqual(
       records[0].firstChunkMs ?? -1, records[0].firstSpeechBlockMs ?? -2, accuracy: 0.0001)
     XCTAssertNotNil(records[0].rtf)

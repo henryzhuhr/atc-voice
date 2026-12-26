@@ -10,8 +10,8 @@ Typical run from the repository root:
 
     .local/mlx/venv/bin/python tools/review/asr_screen.py
 
-The default run transcribes the 24 dry clips with the pinned local Whisper
-large-v3-turbo MLX checkpoint, compares the transcript against structured
+The default run transcribes the dry clips with the pinned local Qwen3-ASR
+MLX checkpoint, compares the transcript against structured
 fields in Resources/answers.v1.json, and writes JSON/CSV/README files under
 results/review/asr/.
 """
@@ -112,6 +112,7 @@ CONFIG_SHORT = {
 # ---------------------------------------------------------------------------
 
 ZH_DIGITS: dict[str, int] = {
+    **{str(digit): digit for digit in range(10)},
     "零": 0,
     "〇": 0,
     "洞": 0,
@@ -131,7 +132,7 @@ ZH_DIGITS: dict[str, int] = {
 ZH_UNITS: dict[str, int] = {"十": 10, "百": 100, "千": 1000, "万": 10000}
 ZH_NUMBER_CHARS = "".join(ZH_DIGITS) + "".join(ZH_UNITS)
 _ZH_NUMBER_RUN_RE = re.compile(
-    rf"[{re.escape(ZH_NUMBER_CHARS)}]+(?:点[{re.escape(ZH_NUMBER_CHARS)}]+)?"
+    rf"[{ZH_NUMBER_CHARS}]+(?:\s*点\s*[{ZH_NUMBER_CHARS}]+)?"
 )
 
 EN_DIGIT_WORDS: dict[str, int] = {
@@ -148,6 +149,8 @@ EN_DIGIT_WORDS: dict[str, int] = {
     "nine": 9,
     "niner": 9,
 }
+_EN_DIGIT_WORD = "|".join(EN_DIGIT_WORDS)
+_EN_DIGIT_COMMA = re.compile(rf"\b({_EN_DIGIT_WORD})\s*,\s*(?=(?:{_EN_DIGIT_WORD})\b)")
 EN_TEENS: dict[str, int] = {
     "ten": 10,
     "eleven": 11,
@@ -193,42 +196,52 @@ def _zh_units_to_number(run: str) -> str:
     (洞幺拐 -> 017, 幺两洞洞 -> 1200), preserving leading zeroes.
     """
 
+    run = run.replace(" ", "")
     if "点" in run:
         left, right = run.split("点", 1)
+        if any(ch in ZH_UNITS for ch in right):
+            return run
         return f"{_zh_units_to_number(left)}.{_zh_units_to_number(right)}"
     if not any(ch in ZH_UNITS for ch in run):
         return "".join(str(ZH_DIGITS[ch]) for ch in run if ch in ZH_DIGITS)
 
     total = 0
     section = 0
-    number = 0
+    number = None
+    previous_unit = 10000
     for ch in run:
         if ch in ZH_DIGITS:
+            # A place-value numeral needs one coefficient per unit. Keep
+            # ambiguous strings like 三三千 intact instead of losing a digit.
+            if number is not None and not (number == 0 and (section or total)):
+                return run
             number = ZH_DIGITS[ch]
         elif ch == "万":
-            section += number
-            total += (section or 1) * 10000
+            if total or not (section or number):
+                return run
+            total = (section + (number or 0)) * 10000
             section = 0
-            number = 0
+            number = None
+            previous_unit = 10000
         elif ch in ZH_UNITS:
             unit = ZH_UNITS[ch]
-            if number == 0:
-                number = 1
-            section += number * unit
-            number = 0
-    value = total + section + number
+            if unit >= previous_unit or number == 0 or (number is None and unit != 10):
+                return run
+            section += (number or 1) * unit
+            previous_unit = unit
+            number = None
+    value = total + section + (number or 0)
 
     # Common colloquial shorthand: 一千二 -> 1200, 一百二 -> 120, 一万二 -> 12000.
     # Only apply when there is no 零 (which marks an explicit non-shorthand gap)
     # and the run ends with a digit directly after a 百/千/万 unit.
     if (
         len(run) >= 2
-        and "零" not in run
+        and not any(ch in "零〇0" for ch in run)
         and run[-1] in ZH_DIGITS
         and run[-2] in ("百", "千", "万")
     ):
-        base = int(_zh_units_to_number(run[:-1]))
-        value = base + ZH_DIGITS[run[-1]] * (ZH_UNITS[run[-2]] // 10)
+        value = total + section + ZH_DIGITS[run[-1]] * (ZH_UNITS[run[-2]] // 10)
     return str(value)
 
 
@@ -374,13 +387,19 @@ def normalize_transcript(raw_text: str, opencc_converter=None) -> tuple[str, lis
     # Keep a dot only when it sits between two digits (a decimal point).
     text = re.sub(r"(?<!\d)\.|\.(?!\d)", " ", text)
     # Punctuation/symbols become separators; letters, digits and CJK remain.
-    text = re.sub(r"[^\w\s.]|_", " ", text, flags=re.UNICODE)
+    # Keep clause boundaries until after digit grouping. In A1, 180, 5
+    # describes two values. Never split a single ASR token using the answer.
+    text = re.sub(r"[^\w\s.,]|_", " ", text, flags=re.UNICODE)
     text = re.sub(r"\s+", " ", text).strip()
     applied.append("punctuation_to_spaces")
 
+    text = re.sub(rf"(?<=[{''.join(ZH_DIGITS)}])\s+(?=[十百千万])", "", text)
     text = _ZH_NUMBER_RUN_RE.sub(lambda m: _zh_units_to_number(m.group(0)), text)
     applied.append("zh_number_words")
-    text = _convert_en_number_words(text)
+    # Rejoin a punctuated list of English digit words, never two arbitrary
+    # numeric values such as wind direction and speed.
+    text = _EN_DIGIT_COMMA.sub(r"\1 ", text)
+    text = " ".join(_convert_en_number_words(part) for part in text.split(","))
     applied.append("en_number_words")
     text = re.sub(r"\s+", " ", text).strip()
     applied.append("collapse_whitespace")
@@ -438,11 +457,11 @@ NORMALIZATION_RULES = [
     },
     {
         "id": "punctuation_to_spaces",
-        "rule": "标点转空格；千位逗号删除；小数点保留；原文 raw text 不修改。",
+        "rule": "千位逗号删除，连续英文个位数字词之间的逗号归为空格。其余逗号分隔数字组，避免风向与风速串联。保留小数点，其他标点转空格，原始转写另存。",
     },
     {
         "id": "zh_number_words",
-        "rule": "按空管读法把中文数字字词归一成阿拉伯数字串：洞/零/〇→0、幺/一→1、两/二→2、拐/七→7 等；无十百千万时逐位拼接并保留前导零（洞幺拐→017，幺两洞洞→1200）；有十百千万时按中文数词求值（三千米→3000米，一千二百米→1200米）；点作小数点（幺幺八点幺→118.1）。",
+        "rule": "中文数字与阿拉伯数字可混用。逐位保留前导零，例如洞幺拐→017。按位值计算三千、3千和一千二百，遇到三三千等异常用法保留原串。两组数字之间的点作小数点，例如幺幺八点幺、118点1→118.1。",
     },
     {
         "id": "en_number_words",
@@ -470,13 +489,14 @@ EXTRACTION_TOLERANCES = [
     "跑道号与左右标记之间允许最多 2 个短 ASR 插入词/字（例如 `09A left`、`09 or left`、`zero nine the left`、`09R right`）；这些插入词记录在 `observed.runway.mentions[].intervening_tokens`，不单独报警，但仍保留原始转写供回听核对。",
     "同一次跑道提及附近若同时出现左和右（如 `09R left`），保留首个左右作为主比较字段并报 `runway_side_conflict`；这通常提示明显异常或 ASR 冲突，需人工复核。",
     "中文“跑道”与数字之间若出现未归一化的字（如“跑道动九”中的“动”），仍按可识别数字解析，但记录 `prefix_tokens` 并报 `runway_number_prefix_unparsed`；不猜测“动=0”。",
-    "呼号数字在整个归一化转写中查找逐位数字串与前导零等价串；不要求紧邻航司名后，也不从期望补零；因为本盲听包的 6 个样句中呼号数字与其他数字字段不冲突，这一简化在本批数据上可核对（observed.callsign.integer_runs 已保留）。",
+    "呼号按句首航司词组与紧邻的第一组数字逐位核对。额外航司、前导零和词序差异保留，不从后文挑选相符数字。",
+    "直接否定的动作记录在 observed.negated_actions 中，不计入肯定动作。高度提取保留紧邻的时间分母，米每秒不能匹配米。",
 ]
 
 
 FLAG_DEFINITIONS = {
     "missing_callsign": "呼号航司名和呼号数字都未检出。",
-    "callsign_airline_mismatch": "呼号数字有检出，但期望航司名未检出。",
+    "callsign_airline_mismatch": "呼号数字之前的完整航司词组与预期不符。",
     "callsign_number_mismatch": "航司名有检出，但期望呼号数字串（逐位）未检出。",
     "callsign_leading_zero_mismatch": "呼号数字数值部分相同，但前导零与期望不一致（例如期望 017、转写为 17）。",
     "missing_runway": "未检出跑道号及左右后缀（无 Runway/跑道 上下文，也无数字+左右回退匹配）。",
@@ -496,9 +516,22 @@ FLAG_DEFINITIONS = {
     "missing_altitude": "未检出期望高度值。",
     "altitude_mismatch": "检出高度候选，但数值与期望不一致。",
     "altitude_unit_missing": "高度数值出现，但未检出单位（如 米/feet）。",
-    "altitude_unit_mismatch": "高度数值出现，但单位类别与期望不一致（m / ft / FL）。",
-    "missing_hold_intent": "期望“外等待 / hold short”意图，但转写中未检出。",
-    "unexpected_hold_intent": "期望没有等待意图，但转写中检出“外等待 / hold short”。",
+    "altitude_unit_mismatch": "高度数值出现，但单位不符、存在单位冲突或带有速率分母。",
+    "missing_hold_intent": "未检出外等待、hold short 或 holding point。",
+    "unexpected_hold_intent": "检出预期外的等待意图。",
+    "heading_mismatch": "航向数字缺失或不符，保留前导零。",
+    "turn_direction_mismatch": "转向缺失或不符。",
+    "wind_direction_mismatch": "风向缺失或不符。",
+    "wind_speed_mismatch": "风速缺失或不符。",
+    "wind_unit_mismatch": "风速单位缺失或不符。",
+    "taxiways_mismatch": "滑行道名称或顺序不符。",
+    "action_sequence_mismatch": "动作缺失、多余或顺序不符。",
+    "field_order_mismatch": "数字与动作的先后关系不符。",
+    "repeated_action": "检出重复动作。",
+    "repeated_callsign": "检出重复航司名。",
+    "callsign_position": "航司名未出现在开头。",
+    "numeric_sequence_mismatch": "整句数字有漏项、多项、顺序或数值差异。",
+    "possible_negation": "检出否定或撤销用语，须核实许可意图。",
     "asr_failed": "该条 ASR 调用失败，未产生可比较转写；不是内容报警，必须人工听。",
 }
 
@@ -623,13 +656,18 @@ def _extract_runway_mentions(text: str) -> list[dict[str, Any]]:
         for i, token in enumerate(num_token[:4]):
             if re.fullmatch(r"\d+(?:\.\d+)?", token) and i > 0:
                 break
-            side_norm = _normalize_side(token[0]) if token and token[0] in "左右" else None
-            if side_norm:
-                all_sides.append(side_norm)
-                if side is None:
-                    side = side_norm
-                    side_text = token[0]
-                    side_index = i
+            suffix = re.match(r"[左右]+", token)
+            if not suffix or token.startswith(("左转", "右转")):
+                if side is not None:
+                    break
+                continue
+            all_sides.extend(_normalize_side(ch) for ch in suffix[0])
+            if side is None:
+                side = all_sides[0]
+                side_text = token[0]
+                side_index = i
+            if suffix.end() < len(token):
+                break  # e.g. 右外等待 marks the end of the runway suffix
         intervening = num_token[:side_index] if side_index is not None else []
         used_len = num_idx + 1 + (side_index + 1 if side_index is not None else 0)
         mentions.append(
@@ -671,15 +709,16 @@ def _fallback_runway_mentions(text: str) -> list[dict[str, Any]]:
                 "match_text": match.group(0),
             }
         )
-    for match in re.finditer(r"(?<![\d.])(\d{1,3})\s*(左|右)", text):
-        side_raw = match.group(2)
+    for match in re.finditer(r"(?<![\d.])(\d{1,3})\s*([左右]+)", text):
+        side_raw = match.group(2)[0]
+        sides = [_normalize_side(ch) for ch in match.group(2)]
         mentions.append(
             {
                 "number": match.group(1),
                 "side": _normalize_side(side_raw),
                 "side_text": side_raw,
-                "side_conflict": False,
-                "all_sides": [_normalize_side(side_raw)] if _normalize_side(side_raw) else [],
+                "side_conflict": len(set(sides)) > 1,
+                "all_sides": sides,
                 "keyword_present": False,
                 "prefix_tokens": [],
                 "intervening_tokens": [],
@@ -700,6 +739,85 @@ def _runway_rank(expected_num: str, expected_side: str, mention: dict[str, Any])
     side = mention.get("side")
     side_rank = 3 if side == expected_side else (1 if side is None else 0)
     return (num_rank, side_rank, 1 if mention.get("keyword_present") else 0)
+
+
+# Match longer compound actions before "maintain". Taxi and the hold
+# restriction are separate observations, so a dropped restriction is visible.
+_ACTIONS = re.compile(
+    r"(?P<climb_and_maintain>爬升\s*保持|\bclimb\s+(?:and\s+)?maintain\b)"
+    r"|(?P<descend_and_maintain>下降\s*保持|\bdescend\s+(?:and\s+)?maintain\b)"
+    r"|(?P<maintain_altitude>保持\s*高度|\bmaintain\b)"
+    r"|(?P<turn>[左右]\s*转|\bturn\s+(?:left|right)\b)"
+    r"|(?P<go_around>复\s*飞|\bgo\s*around\b)"
+    r"|(?P<takeoff_clearance>可以\s*起飞|\bcleared\s+(?:for\s+)?take\s*off\b)"
+    r"|(?P<landing_clearance>可以\s*落地|\bcleared\s+to\s+land\b)"
+    r"|(?P<taxi>滑行|\btaxi\b)"
+    r"|(?P<hold_short>外\s*等待|\bhold\s*short\b)"
+    r"|(?P<holding_point>\bholding\s+point\b)"
+    r"|(?P<contact>联系|\bcontact\b)"
+)
+_DENIAL = re.compile(
+    r"(?:不|别|勿|不要|不得|不能|不可|禁止|取消|无需|"
+    r"\b(?:not|cannot|unable\s+to|never|cancel|(?:don|can|won|shouldn|mustn)\s*t))\s*$"
+)
+
+
+def _turn_direction(text: str) -> str | None:
+    match = re.search(r"([左右])\s*转|\bturn\s+(left|right)\b", text.lower())
+    return _normalize_side(match[1] or match[2]) if match else None
+
+
+def _check_parameters(text, entry, checks, flags):
+    """Additional parameters in the 20-sentence corpus, including word order."""
+    def check(name, expected, observed, flag=None):
+        same = expected == observed
+        _append_check(checks, flags, name, "match" if same else "mismatch",
+                      expected, observed, [] if same else [flag or name.replace(".", "_") + "_mismatch"])
+
+    for action in entry["action_sequence"]:
+        if action["type"] == "turn":
+            heading = re.search(r"(?:航向|\bheading\b)\s*(\d+)", text)
+            check("turn.direction", _turn_direction(action["spoken"]), _turn_direction(text))
+            check("heading", action["params"]["heading"], heading[1] if heading else None)
+
+    fields = entry["fields"]
+    if fields.get("taxiways"):
+        route = re.search(r"\bvia\b(.*?)(?:\bcontact\b|$)", text)
+        check("taxiways", [x["spoken"].lower() for x in fields["taxiways"]],
+              route[1].split() if route else [])
+    wind = fields.get("wind")
+    if wind:
+        start = re.search(r"风|\bwind\b", text)
+        tail = text[start.end():] if start else ""
+        values = numeric_tokens(tail)
+        unit = None
+        if re.search(r"米\s*每秒|\bm\s+s\b", tail):
+            unit = "m/s"
+        elif re.search(r"\b(?:knots?|kts?)\b", tail):
+            unit = "kt"
+        check("wind.direction", wind["direction"]["display"], values[0] if values else None)
+        check("wind.speed", wind["speed"]["display"], values[1] if len(values) > 1 else None)
+        check("wind.unit", wind["speed"]["unit"], unit)
+
+    # Individual matches can conceal extra numbers or a swapped instruction.
+    # Canonicalize only decimal tails, never leading zeros on an integer.
+    def sequence(value):
+        return [v.rstrip("0").rstrip(".") if "." in v else v for v in numeric_tokens(value)]
+
+    expected = normalize_transcript(entry["text"])[0]
+    check("numeric_sequence", sequence(expected), sequence(text))
+    # The sequence of actions and the sequence of numbers may both match
+    # even when a clearance has moved ahead of its runway.
+    def order(value):
+        markers = [(m.start(), m.lastgroup) for m in _ACTIONS.finditer(value)]
+        markers.extend((m.start(), "number") for m in re.finditer(r"\d+(?:\.\d+)?", value))
+        return [name for _, name in sorted(markers)]
+
+    if not any(f in flags for f in ("action_sequence_mismatch", "numeric_sequence_mismatch")):
+        check("field_order", order(expected), order(text))
+    denial = re.search(r"不可以|禁止|取消|不得|不要|\b(?:not|cannot|unable|cancel|never)\b", text)
+    if denial and "possible_negation" not in flags:
+        check("negation", None, denial[0], "possible_negation")
 
 
 def compare_fields(
@@ -731,42 +849,30 @@ def compare_fields(
     exp_air = callsign["airline"]["spoken"]
     exp_num = callsign["number"]["display"]
     exp_air_compact = compact_text(normalize_transcript(exp_air)[0])
-    air_found = bool(exp_air_compact) and exp_air_compact in compact
+    prefix = re.match(r"^([^\d]*)(\d+(?:\.\d+)?)", text)
+    if prefix and (re.search(r"跑道|\brunway\b", prefix[1]) or _ACTIONS.search(prefix[1])):
+        prefix = None  # the first number is already part of the instruction
+    heard_air = prefix[1].strip() if prefix else None
+    air_found = bool(heard_air) and compact_text(heard_air) == exp_air_compact
+    matched_run = prefix[2] if prefix else None
+    num_status = _number_status(exp_num, matched_run)
 
-    matched_run = None
-    num_status = "missing"
-    exact = [r for r in integer_runs if r == exp_num]
-    lz_runs = [
-        r
-        for r in integer_runs
-        if r != exp_num and r.lstrip("0") == exp_num.lstrip("0")
-    ]
-    if exact:
-        matched_run = exact[0]
-        num_status = "match"
-    elif lz_runs:
-        matched_run = lz_runs[0]
-        num_status = "leading_zero_mismatch"
-
-    callsign_flags: list[str] = []
-    if not air_found and num_status == "missing":
-        callsign_flags = ["missing_callsign"]
-    else:
-        if not air_found:
-            callsign_flags.append("callsign_airline_mismatch")
-        if num_status == "missing":
-            callsign_flags.append("callsign_number_mismatch")
-        elif num_status == "leading_zero_mismatch":
-            callsign_flags.append("callsign_leading_zero_mismatch")
+    air_flags, number_flags = [], []
+    if not air_found:
+        air_flags.append("missing_callsign" if num_status == "missing" else "callsign_airline_mismatch")
+    if num_status == "mismatch" or (air_found and num_status == "missing"):
+        number_flags.append("callsign_number_mismatch")
+    elif num_status == "leading_zero_mismatch":
+        number_flags.append("callsign_leading_zero_mismatch")
 
     _append_check(
         checks,
         flags,
         "callsign.airline",
-        "match" if air_found else "missing",
+        "match" if air_found else ("mismatch" if heard_air else "missing"),
         exp_air,
-        exp_air if air_found else None,
-        callsign_flags if not air_found else [],
+        heard_air,
+        air_flags,
     )
     _append_check(
         checks,
@@ -775,7 +881,7 @@ def compare_fields(
         num_status,
         exp_num,
         matched_run,
-        callsign_flags if not air_found or num_status != "match" else [],
+        number_flags,
         note="呼号数字按逐位字符串比较；前导零单独标记。" if num_status == "leading_zero_mismatch" else None,
     )
 
@@ -830,6 +936,7 @@ def compare_fields(
                 rw_side_flags.append("runway_side_mismatch")
             if best.get("side_conflict"):
                 rw_side_flags.append("runway_side_conflict")
+                rw_side_status = "conflict"
             distinct_mentions = {
                 (m.get("number"), m.get("side")) for m in mentions
             }
@@ -939,7 +1046,8 @@ def compare_fields(
         }.get(str(altitude.get("unit")), str(altitude.get("unit")))
         cands: list[dict[str, Any]] = []
         for match in re.finditer(
-            r"(?<![\d.])(\d+(?:\.\d+)?)\s*(米|公尺|meters?|metres?|feet|foot|ft|m)(?![a-z])",
+            r"(?<![\d.])(\d+(?:\.\d+)?)\s*(米|公尺|meters?|metres?|feet|foot|ft|m)(?![a-z])"
+            r"(?:\s*((?:每\s*)?(?:秒|分钟|小时)|(?:per\s+)?(?:s|seconds?|min|minutes?|h|hours?)\b))?",
             text,
             flags=re.I,
         ):
@@ -948,11 +1056,21 @@ def compare_fields(
                 unit = "m"
             else:
                 unit = "ft"
+            if match[3]:
+                # Keep the time denominator attached to the observed unit.
+                # A speed/rate cannot satisfy a length or flight-level field.
+                denominator = re.sub(r"^(?:每|per)\s*", "", match[3])
+                if denominator in ("秒", "s", "second", "seconds"):
+                    unit += "/s"
+                elif denominator in ("分钟", "min", "minute", "minutes"):
+                    unit += "/min"
+                else:
+                    unit += "/h"
             cands.append(
                 {
                     "value": match.group(1),
                     "unit": unit,
-                    "unit_raw": match.group(2),
+                    "unit_raw": match.group(0)[len(match[1]):].strip(),
                     "match_text": match.group(0),
                 }
             )
@@ -985,7 +1103,11 @@ def compare_fields(
         ]
         same_value = [c for c in cands if _num_equal(c["value"], exp_alt_value)]
         bare_value = [t for t in numeric if _num_equal(t, exp_alt_value)]
-        if exact_alt:
+        if exact_alt and len(exact_alt) != len(same_value):
+            obs_alt = None  # conflicting candidates remain in observed.altitude.candidates
+            alt_status = "unit_conflict"
+            alt_flags = ["altitude_unit_mismatch"]
+        elif exact_alt:
             obs_alt = exact_alt[0]
             alt_status = "match"
             alt_flags: list[str] = []
@@ -1012,7 +1134,7 @@ def compare_fields(
             "altitude",
             alt_status,
             f"{altitude.get('display')}（value={exp_alt_value}, unit={exp_alt_unit}）",
-            obs_alt,
+            same_value if alt_status == "unit_conflict" else obs_alt,
             alt_flags,
             note=(
                 "参考字段仍为待定；本规则只比较归一化后的数值和单位，不判定“幺两洞洞米”等读法是否成立。"
@@ -1027,87 +1149,51 @@ def compare_fields(
         or (a.get("params") or {}).get("hold_intent")
         for a in actions
     )
-    hold_observed = ("外等待" in compact) or bool(
-        re.search(r"\bhold\s+short\b", text, flags=re.I)
-    ) or ("holdshort" in compact)
+    events, negated = [], []
+    for action in _ACTIONS.finditer(text):
+        denial = _DENIAL.search(text, max(0, action.start() - 24), action.start())
+        if denial:
+            negated.append({"action": action.lastgroup, "text": text[denial.start():action.end()]})
+        else:
+            events.append(action.lastgroup)
+    if negated:
+        _append_check(checks, flags, "negation", "unexpected", [], negated, ["possible_negation"])
+    hold_observed = "hold_short" in events or "holding_point" in events
     observed_hold = {"expected": hold_expected, "detected": hold_observed}
-    if hold_expected and not hold_observed:
-        hold_status = "missing"
-        hold_flags = ["missing_hold_intent"]
-    elif not hold_expected and hold_observed:
-        hold_status = "unexpected"
-        hold_flags = ["unexpected_hold_intent"]
-    else:
-        hold_status = "match"
-        hold_flags = []
+    hold_status = "match" if hold_observed == hold_expected else ("missing" if hold_expected else "unexpected")
     _append_check(
-        checks,
-        flags,
-        "hold_intent",
-        hold_status,
-        "需检出 外等待 / hold short" if hold_expected else "不应出现 外等待 / hold short",
-        hold_observed,
-        hold_flags,
+        checks, flags, "hold_intent", hold_status, hold_expected, hold_observed,
+        [] if hold_status == "match" else [f"{hold_status}_hold_intent"],
     )
 
     observed_actions: dict[str, bool] = {}
-
-    def _detect_action(action_type: str) -> bool:
-        if action_type == "hold_short":
-            return hold_observed
-        if action_type == "taxi_to_holding_point":
-            taxi = ("滑行" in compact) or bool(re.search(r"\btaxi\b", text, flags=re.I))
-            return taxi and hold_observed
-        if action_type == "contact":
-            return ("联系" in compact) or bool(re.search(r"\bcontact\b", text, flags=re.I))
-        if action_type == "takeoff_clearance":
-            return ("可以起飞" in compact) or bool(
-                re.search(r"\bcleared\s+(?:for\s+)?take\s*off\b", text, flags=re.I)
-            )
-        if action_type == "landing_clearance":
-            return ("可以落地" in compact) or bool(
-                re.search(r"\bcleared\s+to\s+land\b", text, flags=re.I)
-            )
-        if action_type == "go_around":
-            return ("复飞" in compact) or bool(
-                re.search(r"\bgo\s+around\b", text, flags=re.I)
-            )
-        if action_type == "climb_and_maintain":
-            return (
-                ("爬升" in compact and "保持" in compact)
-                or (bool(re.search(r"\bclimb\b", text, flags=re.I)) and bool(re.search(r"\bmaintain\b", text, flags=re.I)))
-            )
-        if action_type == "maintain_altitude":
-            return ("保持高度" in compact) or (
-                bool(re.search(r"\bmaintain\b", text, flags=re.I))
-                and bool(re.search(r"\b(?:altitude|height|flight\s+level)\b", text, flags=re.I))
-            )
-        if action_type == "descend_and_maintain":
-            return (
-                ("下降" in compact and "保持" in compact)
-                or (bool(re.search(r"\bdescend\b", text, flags=re.I)) and bool(re.search(r"\bmaintain\b", text, flags=re.I)))
-            )
-        if action_type == "turn":
-            return (
-                ("左转" in compact or "右转" in compact)
-                or bool(re.search(r"\bturn\s+(?:left|right)\b", text, flags=re.I))
-            )
-        return False
-
+    expected_events = []
     for action in actions:
-        action_type = action["type"]
-        detected = _detect_action(action_type)
-        observed_actions[action_type] = detected
+        kind = action["type"]
+        parts = [kind]
+        if kind == "taxi_to_holding_point":
+            restriction = "holding_point" if "holding point" in action["spoken"].lower() else "hold_short"
+            parts = ["taxi", restriction]
+        expected_events.extend(parts)
+        detected = all(part in events for part in parts)
+        observed_actions[kind] = detected
         _append_check(
-            checks,
-            flags,
-            f"action.{action_type}",
-            "match" if detected else "missing",
-            action.get("spoken") or action.get("display") or action_type,
-            {"detected": detected},
-            [] if detected else [f"missing_action:{action_type}"],
-            note="仅检查动作短语是否出现，不单独判定参数/顺序；参数由相应字段检查覆盖。",
+            checks, flags, f"action.{kind}", "match" if detected else "missing",
+            action.get("spoken") or kind, {"detected": detected},
+            [] if detected else [f"missing_action:{kind}"],
         )
+    order_flags = []
+    if events != expected_events:
+        order_flags.append("action_sequence_mismatch")
+        if any(n > max(1, expected_events.count(k)) for k, n in Counter(events).items()):
+            order_flags.append("repeated_action")
+    _append_check(checks, flags, "action_sequence", "mismatch" if order_flags else "match",
+                  expected_events, events, order_flags)
+    if exp_air_compact in compact and not compact.startswith(exp_air_compact):
+        flags.append("callsign_position")
+    if exp_air_compact and compact.count(exp_air_compact) > 1:
+        flags.append("repeated_callsign")
+    _check_parameters(text, expected_entry, checks, flags)
 
     # --- reference pending metadata ----------------------------------------
     pending_items = [
@@ -1183,6 +1269,7 @@ def compare_fields(
     observed = {
         "callsign": {
             "airline_found": air_found,
+            "airline_prefix": heard_air,
             "matched_number": matched_run,
             "integer_runs": integer_runs,
         },
@@ -1191,6 +1278,8 @@ def compare_fields(
         "altitude": observed_altitude,
         "hold_intent": observed_hold,
         "actions": observed_actions,
+        "action_sequence": events,
+        "negated_actions": negated,
     }
     return {
         "expected": expected_summary,
@@ -1383,6 +1472,8 @@ def _trim_segments(segments: Any) -> list[dict[str, Any]]:
                 "start": segment.get("start"),
                 "end": segment.get("end"),
                 "text": segment.get("text"),
+                **{k: segment[k] for k in ("avg_logprob", "no_speech_prob", "confidence")
+                   if segment.get(k) is not None},
             }
         )
     return result
@@ -1391,6 +1482,36 @@ def _trim_segments(segments: Any) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 # ASR run
 # ---------------------------------------------------------------------------
+
+
+def transcribe_one(model, audio_path: Path, model_kind: str, language: str,
+                   temperature: float = 0.0, prompt: str | None = None) -> dict[str, Any]:
+    """Decode only the supplied WAV. No corpus text is passed to the recognizer."""
+    if model_kind == "whisper":
+        kwargs: dict[str, Any] = {
+            "language": language,
+            "task": "transcribe",
+            "temperature": temperature,
+            "return_timestamps": True,
+        }
+        if prompt:
+            kwargs["initial_prompt"] = prompt
+    else:
+        kwargs = {"language": language, "temperature": temperature}
+    t0 = time.perf_counter()
+    output = model.generate(str(audio_path), **kwargs)
+    elapsed = round(time.perf_counter() - t0, 3)
+
+    def get(name):
+        return output.get(name) if isinstance(output, dict) else getattr(output, name, None)
+
+    text = get("text")
+    if not isinstance(text, str):
+        raise TypeError(f"unexpected ASR output type: {type(output).__name__}")
+    return {
+        "text": text, "elapsed_sec": elapsed, "language": get("language"),
+        "segments": _trim_segments(get("segments")),
+    }
 
 
 def transcribe_all(
@@ -1431,31 +1552,9 @@ def transcribe_all(
             if not audio_path.exists():
                 raise FileNotFoundError(f"audio not found: {audio_path}")
             duration = _wav_duration(audio_path)
-            if model_kind == "whisper":
-                kwargs: dict[str, Any] = {
-                    "language": language,
-                    "task": "transcribe",
-                    "temperature": temperature,
-                    "return_timestamps": True,
-                }
-                if prompt:
-                    kwargs["initial_prompt"] = prompt
-            elif model_kind == "qwen3_asr":
-                # Qwen3-ASR uses its own chat prompt and language mapping; no
-                # text prompt/hotwords are supplied for this screening.
-                kwargs = {"language": language, "temperature": temperature}
-            else:
-                kwargs = {"language": language, "temperature": temperature}
-            t0 = time.perf_counter()
-            output = model.generate(str(audio_path), **kwargs)
-            elapsed = round(time.perf_counter() - t0, 3)
-            text = getattr(output, "text", None)
-            if text is None and isinstance(output, dict):
-                text = output.get("text")
-            if not isinstance(text, str):
-                raise TypeError(f"unexpected ASR output type: {type(output).__name__}")
-            segments = _trim_segments(getattr(output, "segments", None))
-            language_reported = getattr(output, "language", None)
+            result = transcribe_one(model, audio_path, model_kind, language, temperature, prompt)
+            text, elapsed = result["text"], result["elapsed_sec"]
+            segments, language_reported = result["segments"], result["language"]
             row = dict(base)
             row.update(
                 {
@@ -1801,7 +1900,7 @@ def build_readme(
         lines.append("| `missing_action:<type>` | 未检出期望动作短语（`takeoff_clearance`、`go_around`、`climb_and_maintain`、`contact` 等）。 |")
     lines.append("")
     lines.append(
-        "检查覆盖：呼号（航司名+数字，含前导零）、跑道（号+左右+前导零，标准 `Runway/跑道` 上下文，缺失时用数字+左右回退并标 `runway_keyword_missing`）、频率（数值/小数点+台站）、高度（数值+单位类别；含待定读法只比较数值/单位）、等待意图（`外等待`/`hold short`）与期望动作短语是否存在。"
+        "检查覆盖：呼号（航司名+数字，含前导零）、跑道（号+左右+前导零，标准 `Runway/跑道` 上下文，缺失时用数字+左右回退并标 `runway_keyword_missing`）、频率（数值/小数点+台站）、高度（数值+单位类别；含待定读法只比较数值/单位）、等待意图（`外等待`/`hold short`/`holding point`）、转向与航向、滑行道、风向与风速、动作与数字顺序。"
         "**不做**数字读法的发音判断（如 nine/niner）、语气/停顿/音质判断；高层 mlx-audio STT 输出不含 avg_logprob，故**没有置信度 flag**。"
     )
     lines.append("")

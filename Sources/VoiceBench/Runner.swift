@@ -31,9 +31,12 @@ private final class ChunkRecorder: @unchecked Sendable {
     lock.unlock()
   }
 
-  func snapshot() -> (chunks: [ChunkEvent], samples: [Float], peakRSSMB: Double) {
+  func takeSnapshot() -> (chunks: [ChunkEvent], samples: [Float], peakRSSMB: Double) {
     lock.lock()
-    defer { lock.unlock() }
+    defer {
+      sampleList = []
+      lock.unlock()
+    }
     return (chunkList, sampleList, peakRSS)
   }
 }
@@ -138,10 +141,11 @@ extension Benchmark {
         status = "error"
         errorMessage = String(describing: error)
       }
-      let totalMs = Double(DispatchTime.now().uptimeNanoseconds &- startNanos) / 1_000_000.0
-      sampler.stop()
+      let endNanos = DispatchTime.now().uptimeNanoseconds
+      let totalMs = Double(endNanos &- startNanos) / 1_000_000.0
+      let sampledPeak = sampler.stop()
       recorder.noteRSS()
-      let snapshot = recorder.snapshot()
+      var snapshot = recorder.takeSnapshot()
       let measured = SpeechMeasurement.analyze(
         samples: snapshot.samples, chunks: snapshot.chunks,
         totalMs: totalMs, streamRequested: config.stream)
@@ -152,9 +156,15 @@ extension Benchmark {
       let chunksRel = "chunks/\(base).jsonl"
       let audioURL = outURL.appendingPathComponent(audioRel)
       let chunksURL = outURL.appendingPathComponent(chunksRel)
-      if !snapshot.samples.isEmpty {
-        try? WAVWriter.write(
+      if !snapshot.samples.isEmpty && measured.sampleRate > 0 && measured.status != "nonfinite" {
+        try WAVWriter.write(
           samples: snapshot.samples, sampleRate: measured.sampleRate, to: audioURL)
+      }
+      if let diagnostic = backend as? any BenchmarkDiagnostics,
+        let data = try diagnostic.encodeLastMeasurement()
+      {
+        try data.write(
+          to: chunksDir.appendingPathComponent("\(base).metrics.json"), options: .atomic)
       }
       let encoder = JSONEncoder()
       var lines = ""
@@ -163,7 +173,7 @@ extension Benchmark {
           lines += s + "\n"
         }
       }
-      try? lines.write(to: chunksURL, atomically: true, encoding: .utf8)
+      try lines.write(to: chunksURL, atomically: true, encoding: .utf8)
 
       var record = RunRecord(
         runID: config.runID, configID: config.configID,
@@ -180,13 +190,21 @@ extension Benchmark {
         channels: measured.channels, rtf: measured.rtf,
         chunkCount: measured.chunkCount, audioPath: audioRel, chunksPath: chunksRel)
       record.firstChunkMs = measured.firstChunkMs
+      record.startUptimeNs = startNanos
+      record.endUptimeNs = endNanos
       record.firstSpeechBlockMs = measured.firstSpeechBlockMs
       record.speechOnsetMs = measured.speechOnsetMs
       record.leadingSilenceMs = measured.leadingSilenceMs
       record.bufferReadyMs = measured.bufferReadyMs
-      record.underruns = measured.underruns
+      record.deliveryMode = config.stream ? (meta["delivery_mode"] ?? "unverified") : "whole"
+      record.underruns = measured.chunkCount > 1 ? measured.underruns : nil
+      // Drop both owners of output PCM before sampling post-request memory.
+      snapshot.samples = []
+      record.footprintMB = ProcessMemory.footprintMB()
+      record.thermalState = ProcessMemory.thermalState
       record.rssMB = ProcessMemory.residentMB()
-      record.peakRSSMB = snapshot.peakRSSMB > 0 ? snapshot.peakRSSMB : nil
+      let peakRSS = max(sampledPeak, snapshot.peakRSSMB)
+      record.peakRSSMB = peakRSS > 0 ? peakRSS : nil
       record.error = errorMessage
       try CSV.append(record, to: csvURL)
       records.append(record)

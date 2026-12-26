@@ -23,6 +23,7 @@ public enum MLXBackendInfo {
   public static let mlxSwiftRevision = "4838dd67987ffb10bfa75005cdf5f8766171d3e8"
   public static let toolchain = "Apple Swift 6.4.4 (swiftlang-6.4.4.3.6), arm64-apple-macosx27.3.0"
   public static let defaultStreamingInterval: Double = 0.16
+  static let samplesPerFrame = 1920
 }
 
 // MARK: - Errors
@@ -41,6 +42,8 @@ public enum MLXBackendError: Error, LocalizedError, CustomStringConvertible, Sen
   case emptyAudio(id: String, stream: Bool)
   case invalidAudioShape(id: String, shape: [Int])
   case nonFiniteAudio(id: String)
+  case truncated(limit: Int)
+  case invalidSampleCount(expected: Int, actual: Int)
   case missingComponent(String)
 
   public var errorDescription: String? { description }
@@ -74,6 +77,10 @@ public enum MLXBackendError: Error, LocalizedError, CustomStringConvertible, Sen
       return "unexpected audio shape for '\(id)': \(shape); expected mono (1-D or [1, T])"
     case .nonFiniteAudio(let id):
       return "generated audio for '\(id)' contains non-finite samples"
+    case .truncated(let limit):
+      return "truncated generation: reached \(limit) codec frames without EOS"
+    case .invalidSampleCount(let expected, let actual):
+      return "codec frame count mismatch: expected \(expected) PCM samples, received \(actual)"
     case .missingComponent(let message):
       return "MLX model is missing a required component: \(message)"
     }
@@ -89,6 +96,7 @@ struct MLXGenerationSettings: Sendable {
   let repetitionPenalty: Float
   let minP: Float
   let maxTokens: Int
+  let fastFrameMultiplier: Int
 
   func makeParameters(seed: UInt64) -> GenerateParameters {
     GenerateParameters(
@@ -107,6 +115,59 @@ struct MLXGenerationSettings: Sendable {
   }
 }
 
+struct MLXStreamingSettings: Sendable {
+  let fastInitialFrames: Int
+  let interval: Double
+  let chunkFrames: Int
+  let fastSteadyFrames: Int?
+
+  init(_ config: [String: String]) throws {
+    interval = try configDouble(
+      config, "streaming_interval", default: MLXBackendInfo.defaultStreamingInterval)
+    guard interval > 0, interval * 12.5 < Double(Int.max) else {
+      throw MLXBackendError.invalidConfiguration("streaming_interval must be > 0 seconds")
+    }
+    chunkFrames = max(1, Int(interval * 12.5))
+    if let raw = config["fast_steady_frames"] {
+      guard let frames = Int(raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+        (1...32).contains(frames)
+      else {
+        throw MLXBackendError.invalidConfiguration("fast_steady_frames must be an integer in 1...32")
+      }
+      fastSteadyFrames = frames
+    } else {
+      fastSteadyFrames = nil
+    }
+    if let value = config["fast_initial_frames"] {
+      guard fastSteadyFrames != nil else {
+        throw MLXBackendError.invalidConfiguration("fast_initial_frames requires fast_steady_frames")
+      }
+      guard let count = Int(value.trimmingCharacters(in: .whitespacesAndNewlines)),
+        (1...64).contains(count)
+      else {
+        throw MLXBackendError.invalidConfiguration("fast_initial_frames must be an integer in 1...64")
+      }
+      fastInitialFrames = count
+    } else {
+      fastInitialFrames = 8
+    }
+  }
+
+  func validate(stream: Bool) throws {
+    guard stream || fastSteadyFrames == nil else {
+      throw MLXBackendError.invalidConfiguration("fast_steady_frames requires --stream")
+    }
+  }
+
+  /// Counts exclude decoder reference priming. Switch only after a complete
+  /// initial chunk so a chunk crossing the threshold is never split.
+  func nextFastChunk(decoded: Int, generated: Int, final: Bool = false) -> Range<Int>? {
+    let target = decoded < fastInitialFrames ? chunkFrames : (fastSteadyFrames ?? chunkFrames)
+    guard generated > decoded, final || generated - decoded >= target else { return nil }
+    return decoded..<generated
+  }
+}
+
 // MARK: - Checkpoint probe
 
 /// Values read from the local checkpoint files, before/without relying on the runtime.
@@ -120,6 +181,9 @@ struct CheckpointProbe {
   let quantizationGroupSize: Int?
   let voiceMap: [String: Int]
   let languageMap: [String: Int]
+  let dialectMap: [String: String]
+  let eosTokenID: Int
+  let hiddenSize: Int
   let configSampleRate: Int?
   let checkpointGenerationConfig: [String: String]
   let speechTokenizerConfigSHA256: String?
@@ -151,6 +215,7 @@ func sha256Hex(_ data: Data) -> String {
 
 func integerValue(_ any: Any?) -> Int? {
   if let number = any as? NSNumber { return number.intValue }
+  if let array = any as? [Int] { return array.first }
   if let dict = any as? [String: Any] {
     for key in ["intValue", "int_value", "value", "id"] {
       if let number = dict[key] as? NSNumber { return number.intValue }
@@ -169,26 +234,41 @@ func probeCheckpoint(_ directory: URL) throws -> CheckpointProbe {
     throw MLXBackendError.invalidModelDirectory(
       path: directory.path, reason: "config.json is not a JSON object")
   }
-  let talker =
-    (root["talker_config"] as? [String: Any])
-    ?? (root["talkerConfig"] as? [String: Any]) ?? [:]
+  guard root["model_type"] as? String == "qwen3_tts",
+    root["tokenizer_type"] as? String == "qwen3_tts_tokenizer_12hz",
+    let talker = root["talker_config"] as? [String: Any],
+    let hiddenSize = talker["hidden_size"] as? Int,
+    let eosTokenID = talker["codec_eos_token_id"] as? Int,
+    let vocab = talker["vocab_size"] as? Int, vocab == 3072,
+    (2048..<vocab).contains(eosTokenID),
+    talker["num_code_groups"] as? Int == 16
+  else {
+    throw MLXBackendError.invalidModelDirectory(
+      path: directory.path, reason: "expected a Qwen3-TTS 12 Hz checkpoint with 16 code groups")
+  }
 
   var voiceMap: [String: Int] = [:]
   if let rawVoices = talker["spk_id"] as? [String: Any] {
     for (key, value) in rawVoices {
-      if let id = integerValue(value) { voiceMap[key.lowercased()] = id }
+      if let id = integerValue(value), (0..<vocab).contains(id) { voiceMap[key] = id }
     }
   }
   var languageMap: [String: Int] = [:]
   if let rawLanguages = talker["codec_language_id"] as? [String: Any] {
     for (key, value) in rawLanguages {
-      if let id = integerValue(value) { languageMap[key.lowercased()] = id }
+      if let id = integerValue(value), (0..<vocab).contains(id) { languageMap[key] = id }
     }
+  }
+  let dialectMap = (talker["spk_is_dialect"] as? [String: Any] ?? [:])
+    .compactMapValues { $0 as? String }
+  guard dialectMap.values.allSatisfy({ languageMap[$0] != nil }) else {
+    throw MLXBackendError.invalidModelDirectory(
+      path: directory.path, reason: "spk_is_dialect points to an unknown codec_language_id")
   }
 
   let quantAny =
-    (root["quantization_config"] as? [String: Any])
-    ?? (root["quantization"] as? [String: Any])
+    root["quantization"] as? [String: Any]
+    ?? root["quantization_config"] as? [String: Any]
   var quantBits: Int?
   var quantGroup: Int?
   var quantMode: String?
@@ -196,6 +276,20 @@ func probeCheckpoint(_ directory: URL) throws -> CheckpointProbe {
     quantBits = integerValue(quant["bits"])
     quantGroup = integerValue(quant["group_size"])
     quantMode = quant["mode"] as? String
+    guard let bits = quantBits, [4, 8].contains(bits),
+      let groupSize = quantGroup, [32, 64, 128].contains(groupSize),
+      quantMode ?? "affine" == "affine"
+    else {
+      throw MLXBackendError.invalidModelDirectory(
+        path: directory.path, reason: "expected 4-bit or 8-bit affine quantization")
+    }
+    if let other = root["quantization_config"] as? [String: Any],
+      integerValue(other["bits"]) != bits || integerValue(other["group_size"]) != groupSize
+        || (other["mode"] as? String ?? "affine") != "affine"
+    {
+      throw MLXBackendError.invalidModelDirectory(
+        path: directory.path, reason: "quantization and quantization_config disagree")
+    }
   }
   let quantization: String
   if let bits = quantBits {
@@ -203,7 +297,7 @@ func probeCheckpoint(_ directory: URL) throws -> CheckpointProbe {
     let group = quantGroup.map { ", group_size=\($0)" } ?? ""
     quantization = "\(bits)bit \(mode) (bits=\(bits)\(group), mode=\(mode))"
   } else {
-    quantization = "none/unquantized in config.json (unknown)"
+    quantization = "unquantized"
   }
 
   var generationConfig: [String: String] = [:]
@@ -235,6 +329,9 @@ func probeCheckpoint(_ directory: URL) throws -> CheckpointProbe {
     quantizationGroupSize: quantGroup,
     voiceMap: voiceMap,
     languageMap: languageMap,
+    dialectMap: dialectMap,
+    eosTokenID: eosTokenID,
+    hiddenSize: hiddenSize,
     configSampleRate: integerValue(root["sample_rate"]),
     checkpointGenerationConfig: generationConfig,
     speechTokenizerConfigSHA256: speechTokenizerSHA

@@ -54,7 +54,7 @@ public enum CoreMLBackendConstants {
   /// Value written to `metadata["backend"]` (the real execution backend).
   public static let backendIdentifier = "coreml-ttskit"
   /// Version of this adapter. Bump when metadata, seed, streaming or prompt-cache behaviour changes.
-  public static let adapterVersion = "1"
+  public static let adapterVersion = "2"
   public static let ttskitPackage = "argmax-oss-swift"
   /// Local checkout `.local/coreml/argmax-oss-swift`, revision 65e902c3126d23ee1c0bfe1bbecea5216b108a68.
   public static let ttskitRevision = "65e902c3126d23ee1c0bfe1bbecea5216b108a68"

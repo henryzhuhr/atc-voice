@@ -88,30 +88,16 @@ public enum SpeechMeasurement {
       }
       return cum
     }
-    let totalAfter = totalSamples - onsetIndex
-    var available = max(0, cumulativeAt(bufferReadyMs) - onsetIndex)
-    var played = 0
-    var t = bufferReadyMs
+    var delivered = cumulativeAt(bufferReadyMs)
+    guard delivered > onsetIndex else { return nil }
+    // Carry fractional sample time across arrivals, including many tiny chunks.
+    var emptyAt = bufferReadyMs + Double(delivered - onsetIndex) * 1000 / sr
     for e in events where e.arrivalMs > bufferReadyMs + 1e-9 {
-      let te = e.arrivalMs
-      let capacity = (te - t) / 1000.0 * sr
-      if Double(played) + capacity >= Double(available) - 1e-9 {
-        // Playback consumes everything currently available before the arrival.
-        let consumedDurationMs = Double(available - played) / sr * 1000.0
-        let emptyAt = t + consumedDurationMs
-        if te > emptyAt + 1e-6 {
-          // The buffer was empty for a positive amount of time.
-          underruns += 1
-        }
-        played = available
-        t = te
-        available = max(available, e.cumulativeSamples - onsetIndex)
-      } else {
-        played += Int(capacity)
-        t = te
-        available = max(available, e.cumulativeSamples - onsetIndex)
-      }
-      if played >= totalAfter { break }
+      if delivered >= totalSamples { break }
+      if e.arrivalMs > emptyAt + 1e-6 { underruns += 1 }
+      let added = max(0, e.cumulativeSamples - delivered)
+      emptyAt = max(emptyAt, e.arrivalMs) + Double(added) * 1000 / sr
+      delivered += added
     }
     return underruns
   }
@@ -127,6 +113,11 @@ public enum SpeechMeasurement {
         status: "empty", samples: 0, sampleRate: 0, channels: 1,
         totalMs: totalMs, rtf: nil, chunkCount: nonEmpty.count,
         notes: ["no samples emitted"])
+    }
+    guard samples.allSatisfy(\.isFinite) else {
+      return MeasurementResult(
+        status: "nonfinite", samples: samples.count, sampleRate: nonEmpty.first?.sampleRate ?? 0,
+        totalMs: totalMs, rtf: nil, chunkCount: nonEmpty.count, notes: ["non-finite PCM"])
     }
     let rates = Set(nonEmpty.map { $0.sampleRate })
     guard rates.count == 1, let sr = rates.first, sr > 0 else {

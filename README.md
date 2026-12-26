@@ -2,7 +2,11 @@
 
 为单机空管游戏设计中英双语语音。同一位管制员切换语言后，玩家仍要听清呼号、跑道方向和等待指令。游戏撤销许可后，旧语音不能重新响起。
 
-**已完成 Apple Core AI（`macOS 27+ / iOS 27+`）端侧推理链路与本地 12 模型离线演示工作台。** 详细进度、实测成绩、复现命令与交接清单见 [Apple Core AI 迁移与交接说明](docs/coreai-migration.md)。
+**Apple M5 本地实验已暂停。** Kokoro 最接近整句实时目标，Qwen3-TTS 优先验证流式播放，CosyVoice 两代保留作离线克隆对照。带载长跑和人工听辨尚有未通过或未完成的项目，当前没有配置获准直接播报动态起降许可。iOS 仅做了设计审查。
+
+- [阶段结论与进度](docs/benchmark-results.md)列出各模型的配置、失败样本、ANE 收益和本机试听入口。
+- [后续实验顺序](docs/benchmark.md#恢复后的实验顺序)说明何时继续、先补哪组数据，以及如何按[验收标准](docs/benchmark.md#指标口径与筛选目标)决定是否接入游戏。
+- [复跑手册](tools/bench/README.md)提供构建和测量方法。[Core AI 移植记录](docs/coreai-migration.md)保留早期结果和试听工作台的启动方法。
 
 ## 先验证两件事
 

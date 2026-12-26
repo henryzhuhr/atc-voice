@@ -5,23 +5,29 @@ public final class CoreAIQwen3Tokenizer: @unchecked Sendable {
   private let vocab: [String: Int32]
   private let bpeRanks: [String: Int]
   private let byteEncoder: [UInt8: Character]
-  private let specialTokens: [String: Int32] = [
-    "<|endoftext|>": 151643,
-    "<|im_start|>": 151644,
-    "<|im_end|>": 151645,
-    "<|endofprompt|>": 151646,
-  ]
+  private let specialTokens: [String: Int32]
+  private let regex: NSRegularExpression
 
-  public init(tokenizerDir: String = ".local/coreai/qwen3_tokenizer") throws {
+  /// CosyVoice reserves 151646 for endofprompt. In the Qwen3 checkpoint that ID
+  /// belongs to object_ref_start and endofprompt must remain ordinary text.
+  public init(
+    tokenizerDir: String = ".local/coreai/qwen3_tokenizer", includeEndOfPrompt: Bool = true
+  ) throws {
+    var special: [String: Int32] = [
+      "<|endoftext|>": 151643, "<|im_start|>": 151644, "<|im_end|>": 151645,
+    ]
+    if includeEndOfPrompt { special["<|endofprompt|>"] = 151646 }
+    self.specialTokens = special
+    let digits = includeEndOfPrompt ? #"\p{N}"# : #"\p{N}{1,3}"#
+    self.regex = try NSRegularExpression(
+      pattern:
+        #"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\#(digits)| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"#
+    )
     let vocabURL = URL(fileURLWithPath: "\(tokenizerDir)/vocab.json")
     let mergesURL = URL(fileURLWithPath: "\(tokenizerDir)/merges.txt")
 
     let vocabData = try Data(contentsOf: vocabURL)
-    let rawVocab = try JSONDecoder().decode([String: Int].self, from: vocabData)
-    var v: [String: Int32] = [:]
-    v.reserveCapacity(rawVocab.count)
-    for (k, val) in rawVocab { v[k] = Int32(val) }
-    self.vocab = v
+    self.vocab = try JSONDecoder().decode([String: Int32].self, from: vocabData)
 
     let mergesText = try String(contentsOf: mergesURL, encoding: .utf8)
     var ranks: [String: Int] = [:]
@@ -50,6 +56,10 @@ public final class CoreAIQwen3Tokenizer: @unchecked Sendable {
       if let scalar = UnicodeScalar(c) {
         enc[b] = Character(scalar)
       }
+    }
+    let vocabulary = self.vocab
+    guard enc.values.allSatisfy({ vocabulary[String($0)] != nil }) else {
+      throw CoreAIBackendError.invalidOutput("Incomplete byte alphabet in \(vocabURL.path)")
     }
     self.byteEncoder = enc
   }
@@ -83,14 +93,6 @@ public final class CoreAIQwen3Tokenizer: @unchecked Sendable {
   }
 
   private func encodePlain(_ text: String, into out: inout [Int32]) {
-    // Qwen2 / GPT-2 byte-level pre-tokenization regex
-    let pattern = #"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"#
-    guard let regex = try? NSRegularExpression(pattern: pattern) else {
-      for b in text.utf8 {
-        if let ch = byteEncoder[b], let id = vocab[String(ch)] { out.append(id) }
-      }
-      return
-    }
     let ns = text as NSString
     let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
     for m in matches {
@@ -103,6 +105,9 @@ public final class CoreAIQwen3Tokenizer: @unchecked Sendable {
       for bpeTok in bpe(encoded) {
         if let id = vocab[bpeTok] {
           out.append(id)
+        } else {
+          // Preserve all source bytes even for a merge missing from the vocabulary.
+          out.append(contentsOf: bpeTok.compactMap { vocab[String($0)] })
         }
       }
     }

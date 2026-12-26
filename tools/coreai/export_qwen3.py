@@ -35,10 +35,15 @@ def dequantize_mlx_affine(w_u32: torch.Tensor, scales: torch.Tensor, biases: tor
     return (u8_g * s_g + b_g).reshape(out_dim, in_dim)
 
 
-def load_dequantized_dict(safetensors_path: Path, group_size: int = 64) -> dict[str, torch.Tensor]:
+def load_dequantized_dict(safetensors_path: Path, group_size: int = 64, *,
+                          attention_only: bool = False, predictor_only: bool = False) -> dict[str, torch.Tensor]:
     raw = {}
     with safe_open(str(safetensors_path), framework="pt") as f:
         for k in f.keys():
+            if predictor_only and not k.startswith("talker.code_predictor."):
+                continue
+            if attention_only and k.startswith(("talker.model.text_embedding.", "talker.text_projection.", "talker.model.codec_embedding.")):
+                continue
             raw[k] = f.get_tensor(k)
 
     out = {}
@@ -87,14 +92,28 @@ class RMSNorm(nn.Module):
 
 
 class SwiGLUMLP(nn.Module):
-    def __init__(self, hidden: int, inter: int):
+    def __init__(self, hidden: int, inter: int, down_scale: float = 1.0):
         super().__init__()
+        self.down_scale = down_scale
+        self.inter = inter
+        self.gate_up_proj = None
         self.gate_proj = nn.Linear(hidden, inter, bias=False)
         self.up_proj = nn.Linear(hidden, inter, bias=False)
         self.down_proj = nn.Linear(inter, hidden, bias=False)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.down_proj(F.silu(self.gate_proj(x)) * self.up_proj(x))
+        if self.gate_up_proj is None:
+            gate = F.silu(self.gate_proj(x))
+            up = self.up_proj(x)
+        else:
+            gate, up = self.gate_up_proj(x).split([self.inter, self.inter], dim=-1)
+            gate = F.silu(gate)
+        if self.down_scale != 1:
+            # The down projection is bias-free. Reduce the range before the
+            # float16 matmul and undo that power-of-two scale in the FP32 residual.
+            product = gate.float() * (up.float() / self.down_scale)
+            return self.down_proj(product.half()).float() * self.down_scale
+        return self.down_proj(gate * up)
 
 
 # ---------------------------------------------------------------------------
@@ -193,13 +212,16 @@ class Qwen3TalkerCoreAI(nn.Module):
 # ---------------------------------------------------------------------------
 
 class CodePredictorLayer(nn.Module):
-    def __init__(self, hidden: int, inter: int, n_heads: int, n_kv: int, head_dim: int, eps: float):
+    def __init__(self, hidden: int, inter: int, n_heads: int, n_kv: int, head_dim: int, eps: float,
+                 compute_dtype: torch.dtype, down_scale: float):
         super().__init__()
+        self.compute_dtype = compute_dtype
         self.n_heads = n_heads
         self.n_kv = n_kv
         self.head_dim = head_dim
         self.rep = n_heads // n_kv
         self.scale = 1.0 / math.sqrt(head_dim)
+        self.qkv_proj = None
         self.q_proj = nn.Linear(hidden, n_heads * head_dim, bias=False)
         self.k_proj = nn.Linear(hidden, n_kv * head_dim, bias=False)
         self.v_proj = nn.Linear(hidden, n_kv * head_dim, bias=False)
@@ -208,15 +230,20 @@ class CodePredictorLayer(nn.Module):
         self.k_norm = RMSNorm(head_dim, eps)
         self.input_layernorm = RMSNorm(hidden, eps)
         self.post_attention_layernorm = RMSNorm(hidden, eps)
-        self.mlp = SwiGLUMLP(hidden, inter)
+        self.mlp = SwiGLUMLP(hidden, inter, down_scale)
 
     def forward_func(self, x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor,
                      k_in: torch.Tensor | None, v_in: torch.Tensor | None, causal: bool):
         B, T, _ = x.shape
-        h = self.input_layernorm(x)
-        q = self.q_norm(self.q_proj(h).view(B, T, self.n_heads, self.head_dim)).transpose(1, 2)
-        k = self.k_norm(self.k_proj(h).view(B, T, self.n_kv, self.head_dim)).transpose(1, 2)
-        v = self.v_proj(h).view(B, T, self.n_kv, self.head_dim).transpose(1, 2)
+        h = self.input_layernorm(x).to(self.compute_dtype)
+        if self.qkv_proj is None:
+            q, k, v = self.q_proj(h), self.k_proj(h), self.v_proj(h)
+        else:
+            kv_width = self.n_kv * self.head_dim
+            q, k, v = self.qkv_proj(h).split([self.n_heads * self.head_dim, kv_width, kv_width], dim=-1)
+        q = self.q_norm(q.view(B, T, self.n_heads, self.head_dim)).transpose(1, 2)
+        k = self.k_norm(k.view(B, T, self.n_kv, self.head_dim)).transpose(1, 2)
+        v = v.view(B, T, self.n_kv, self.head_dim).transpose(1, 2)
 
         q = q * cos.unsqueeze(1) + rotate_half(q) * sin.unsqueeze(1)
         k = k * cos.unsqueeze(1) + rotate_half(k) * sin.unsqueeze(1)
@@ -225,22 +252,35 @@ class CodePredictorLayer(nn.Module):
             k = torch.cat([k_in, k], dim=2)
             v = torch.cat([v_in, v], dim=2)
 
-        k_exp = k.repeat_interleave(self.rep, dim=1)
-        v_exp = v.repeat_interleave(self.rep, dim=1)
+        # For a single position, adjacent query heads sharing a KV head can
+        # occupy the rows of one matmul. Leave the two-token causal mask intact.
+        grouped = self.qkv_proj is not None and T == 1
+        if grouped:
+            q = q.reshape(B, self.n_kv, self.rep, self.head_dim)
+            k_exp, v_exp = k, v
+        else:
+            k_exp = k.repeat_interleave(self.rep, dim=1)
+            v_exp = v.repeat_interleave(self.rep, dim=1)
         scores = torch.matmul(q, k_exp.transpose(-1, -2)) * self.scale
         if causal and T > 1:
-            mask = torch.triu(torch.full((T, k_exp.shape[2]), -1e4, dtype=x.dtype, device=x.device), diagonal=1)
+            mask = torch.triu(torch.full((T, k_exp.shape[2]), -1e4, dtype=self.compute_dtype, device=x.device), diagonal=1)
             scores = scores + mask.unsqueeze(0).unsqueeze(0)
-        probs = torch.softmax(scores.float(), dim=-1).to(x.dtype)
-        out = torch.matmul(probs, v_exp).transpose(1, 2).contiguous().view(B, T, self.n_heads * self.head_dim)
+        probs = torch.softmax(scores.float(), dim=-1).to(self.compute_dtype)
+        out = torch.matmul(probs, v_exp)
+        if grouped:
+            out = out.reshape(B, self.n_heads, T, self.head_dim)
+        out = out.transpose(1, 2).contiguous().view(B, T, self.n_heads * self.head_dim)
         x = x + self.o_proj(out)
-        x = x + self.mlp(self.post_attention_layernorm(x))
+        x = x + self.mlp(self.post_attention_layernorm(x).to(self.compute_dtype))
         return x, k, v
 
 
 class Qwen3CodePredictorCoreAI(nn.Module):
-    def __init__(self, cp_cfg: dict, talker_hidden: int):
+    def __init__(self, cp_cfg: dict, talker_hidden: int, mixed: bool = False):
         super().__init__()
+        # Keep residuals in float32. With a real Talker hidden state the third
+        # SwiGLU gate * up product reaches ~155k, beyond float16's 65504 limit.
+        self.compute_dtype = torch.float16 if mixed else torch.float32
         self.num_layers = cp_cfg["num_hidden_layers"]
         self.num_steps = cp_cfg["num_code_groups"] - 1
         h = cp_cfg["hidden_size"]
@@ -252,13 +292,17 @@ class Qwen3CodePredictorCoreAI(nn.Module):
         vocab = cp_cfg["vocab_size"]
 
         self.codec_embedding = nn.ModuleList([nn.Embedding(vocab, talker_hidden) for _ in range(self.num_steps)])
-        self.layers = nn.ModuleList([CodePredictorLayer(h, inter, nq, nkv, hd, eps) for _ in range(self.num_layers)])
+        self.layers = nn.ModuleList([
+            CodePredictorLayer(h, inter, nq, nkv, hd, eps, self.compute_dtype,
+                               down_scale=16.0 if mixed and index == 2 else 1.0)
+            for index in range(self.num_layers)
+        ])
         self.norm = RMSNorm(h, eps)
         self.lm_head = nn.ModuleList([nn.Linear(h, vocab, bias=False) for _ in range(self.num_steps)])
 
         cos_t, sin_t = build_rope_table(hd, 16, cp_cfg["rope_theta"])
-        self.register_buffer("cos_table", cos_t.half().unsqueeze(0))  # [1, 16, hd]
-        self.register_buffer("sin_table", sin_t.half().unsqueeze(0))
+        self.register_buffer("cos_table", cos_t.unsqueeze(0))  # [1, 16, hd]
+        self.register_buffer("sin_table", sin_t.unsqueeze(0))
 
     def forward(self, code_hidden: torch.Tensor, code0_embed: torch.Tensor, gumbel: torch.Tensor):
         # code_hidden, code0_embed: [1, 1, H] fp32; gumbel: [15, vocab] fp32
@@ -270,9 +314,9 @@ class Qwen3CodePredictorCoreAI(nn.Module):
 
         for step in range(self.num_steps):
             if step == 0:
-                x = torch.cat([code_hidden.half(), code0_embed.half()], dim=1)
+                x = torch.cat([code_hidden, code0_embed], dim=1)
             else:
-                prev_emb = self.codec_embedding[step - 1](codes[step - 1]).half()
+                prev_emb = self.codec_embedding[step - 1](codes[step - 1]).float()
                 embed_sum = prev_emb if embed_sum is None else (embed_sum + prev_emb)
                 x = prev_emb
 
@@ -283,19 +327,38 @@ class Qwen3CodePredictorCoreAI(nn.Module):
                 x, ks[l], vs[l] = self.layers[l].forward_func(x, cos, sin, ks[l], vs[l], causal=(seq_len > 1))
             offset += seq_len
 
-            last_h = self.norm(x[:, -1:, :])
+            last_h = self.norm(x[:, -1:, :]).to(self.compute_dtype)
             logits = self.lm_head[step](last_h).squeeze(1).float()  # [1, vocab]
             next_code = torch.argmax(logits + gumbel[step:step + 1, :], dim=-1, keepdim=True).to(torch.int32)
             codes.append(next_code)
 
-        last_emb = self.codec_embedding[self.num_steps - 1](codes[-1]).half()
+        last_emb = self.codec_embedding[self.num_steps - 1](codes[-1])
         total_emb = (embed_sum + last_emb).float()
         all_res = torch.cat(codes, dim=1)  # [1, 15] int32
         return all_res, total_emb
 
 
+def fuse_predictor(cp: Qwen3CodePredictorCoreAI) -> None:
+    """Pack output rows after strict checkpoint loading, before [1, 64] quantization."""
+    def pack(*projections: nn.Linear) -> nn.Linear:
+        if any(proj.bias is not None for proj in projections):
+            raise ValueError("Predictor fusion requires bias-free projections")
+        weight = torch.cat([proj.weight.detach() for proj in projections], dim=0)
+        # Install the existing rows without allocating another random matrix.
+        packed = nn.Linear(weight.shape[1], weight.shape[0], bias=False, device="meta")
+        packed.weight = nn.Parameter(weight)
+        return packed.eval()
+
+    for layer in cp.layers:
+        layer.qkv_proj = pack(layer.q_proj, layer.k_proj, layer.v_proj)
+        del layer.q_proj, layer.k_proj, layer.v_proj
+        mlp = layer.mlp
+        mlp.gate_up_proj = pack(mlp.gate_proj, mlp.up_proj)
+        del mlp.gate_proj, mlp.up_proj
+
+
 # ---------------------------------------------------------------------------
-# Component C: Causal SpeechDecoder (FP16)
+# Component C: Causal SpeechDecoder (FP32 source graph)
 # ---------------------------------------------------------------------------
 
 class CausalConv1d(nn.Module):
@@ -475,24 +538,123 @@ class Qwen3SpeechDecoderCoreAI(nn.Module):
 # Weight Loading & Export
 # ---------------------------------------------------------------------------
 
+def load_ar_weights(talker: Qwen3TalkerCoreAI | None, cp: Qwen3CodePredictorCoreAI, weights: dict[str, torch.Tensor]):
+    """Both exported layer classes own the attention projections directly.
+
+    A permissive load with the checkpoint's extra self_attn level leaves all
+    33 attention modules at initialization. Only RoPE and empty KV are local.
+    """
+    t_sd = {}
+    cp_sd = {name: getattr(cp, name) for name in ("cos_table", "sin_table")}
+    for key, value in weights.items():
+        if key.startswith("talker.model.layers.") or key == "talker.model.norm.weight":
+            t_sd[key.removeprefix("talker.model.").replace(".self_attn.", ".")] = value
+        elif key == "talker.codec_head.weight":
+            t_sd["codec_head.weight"] = value
+        elif key.startswith("talker.code_predictor.model."):
+            cp_sd[key.removeprefix("talker.code_predictor.model.").replace(".self_attn.", ".")] = value
+        elif key.startswith("talker.code_predictor.lm_head."):
+            cp_sd[key.removeprefix("talker.code_predictor.")] = value
+    if talker is not None:
+        for name in ("cos_table", "sin_table", "k_cache", "v_cache"):
+            t_sd[name] = getattr(talker, name)
+        talker.load_state_dict(t_sd, strict=True)
+        print(f"[OK] Strictly loaded {len(t_sd)-4} Talker tensors")
+    cp.load_state_dict(cp_sd, strict=True)
+    print(f"[OK] Strictly loaded {len(cp_sd)-2} CodePredictor tensors (matmul={cp.compute_dtype}, FP32 residual)")
+
+
+def export_tables(out_dir: Path, w: dict[str, torch.Tensor]):
+    with torch.no_grad():
+        te = w["talker.model.text_embedding.weight"]
+        fc1_w, fc1_b = w["talker.text_projection.linear_fc1.weight"], w["talker.text_projection.linear_fc1.bias"]
+        fc2_w, fc2_b = w["talker.text_projection.linear_fc2.weight"], w["talker.text_projection.linear_fc2.bias"]
+        with (out_dir / "qwen3_text_proj.fp16.bin").open("wb") as f:
+            for i in range(0, te.shape[0], 4096):
+                h = F.silu(F.linear(te[i:i + 4096], fc1_w, fc1_b))
+                F.linear(h, fc2_w, fc2_b).half().numpy().astype("<f2").tofile(f)
+        w["talker.model.codec_embedding.weight"].float().numpy().astype("<f4").tofile(out_dir / "qwen3_codec_embed.fp32.bin")
+    print("[OK] Saved qwen3_text_proj.fp16.bin & qwen3_codec_embed.fp32.bin")
+
+
+def check_tables(model_dir: Path, table_dir: Path, cfg: dict, corpus: Path | None = None):
+    """Check a reused lookup table using NumPy's byte view, independent of the exporter's bit shifts."""
+    tc = cfg["talker_config"]
+    rows = {cfg[key] for key in ("im_start_token_id", "assistant_token_id", "tts_bos_token_id",
+                                 "tts_eos_token_id", "tts_pad_token_id")}
+    rows.add(198)  # newline ending the assistant role
+    if corpus is not None:
+        from tokenizers import Tokenizer
+        tokenizer = Tokenizer.from_file(str(model_dir / "tokenizer.json"))
+        for item in json.loads(corpus.read_text())["entries"]:
+            rows.update(tokenizer.encode(item["text"]).ids)
+    rows = sorted(rows)
+
+    with safe_open(str(model_dir / "model.safetensors"), framework="pt") as f:
+        def linear(x: np.ndarray, layer: int) -> np.ndarray:
+            key = f"talker.text_projection.linear_fc{layer}."
+            packed = f.get_tensor(key + "weight").numpy()
+            values = packed.view(np.uint8).reshape(packed.shape[0], -1, 64)
+            scales = f.get_tensor(key + "scales").float().numpy()
+            biases = f.get_tensor(key + "biases").float().numpy()
+            weights = values * scales[:, :, None] + biases[:, :, None]
+            return x @ weights.reshape(packed.shape[0], -1).T + f.get_tensor(key + "bias").float().numpy()
+
+        embedding = f.get_slice("talker.model.text_embedding.weight")
+        h = linear(np.stack([embedding[i].float().numpy() for i in rows]), 1)
+        expected = linear(h / (1 + np.exp(-h)), 2)
+        actual = np.memmap(table_dir / "qwen3_text_proj.fp16.bin", mode="r", dtype="<f2",
+                           shape=(tc["text_vocab_size"], tc["hidden_size"]))[rows].astype(np.float32)
+        np.testing.assert_allclose(actual, expected, rtol=6e-4, atol=1e-5, equal_nan=False)
+        codec = f.get_tensor("talker.model.codec_embedding.weight").float().numpy()
+        np.testing.assert_array_equal(np.fromfile(table_dir / "qwen3_codec_embed.fp32.bin", dtype="<f4"),
+                                      codec.reshape(-1))
+        diff = actual - expected
+        cosine = (actual * expected).sum(1) / np.sqrt((actual**2).sum(1) * (expected**2).sum(1))
+        print(json.dumps({"text_rows": len(rows), "max_abs": float(np.abs(diff).max()),
+                          "rmse": float(np.sqrt(np.mean(diff**2))), "cosine_min": float(cosine.min()),
+                          "codec_rows_exact": len(codec)}))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model-dir", default=str(Path.home() / ".cache/huggingface/hub/mlx-audio/mlx-community_Qwen3-TTS-12Hz-0.6B-CustomVoice-8bit"))
-    ap.add_argument("--out-dir", default=".local/coreai")
+    ap.add_argument("--out-dir", default=".local/coreai/qwen3-v3-mixed")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--check-tables", action="store_true",
+                      help="Compare corpus text projections and all codec rows against the source, without exporting")
+    mode.add_argument("--attention-only", action="store_true",
+                    help="Rebuild Talker and CodePredictor in a fresh directory, reusing the same checkpoint's tables and speech decoder")
+    mode.add_argument("--predictor-only", action="store_true",
+                      help="Reuse a strict Talker export from --reuse-dir and rebuild the CodePredictor")
+    mode.add_argument("--decoder-only", action="store_true",
+                      help="Reuse a v3 Talker and CodePredictor, rebuilding only the decoder with 32/64/128/192-frame buckets")
+    ap.add_argument("--predictor-precision", choices=("fp32", "mixed"), default="mixed",
+                    help="mixed uses FP16 predictor matmuls and FP32 residuals, with the third SwiGLU rescaled")
+    ap.add_argument("--fuse-predictor", action="store_true",
+                    help="Pack Q/K/V and gate/up projections and group single-token attention in the predictor")
+    ap.add_argument("--reuse-dir", type=Path, default=Path(".local/coreai"))
     args = ap.parse_args()
+    if args.fuse_predictor and (args.check_tables or args.decoder_only):
+        ap.error("--fuse-predictor requires a predictor export")
 
     model_dir = Path(args.model_dir)
     out_dir = Path(args.out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
 
     cfg = json.loads((model_dir / "config.json").read_text())
     tc = cfg["talker_config"]
-    cp_cfg = tc["code_predictor_config"]
-    st_cfg = json.loads((model_dir / "speech_tokenizer/config.json").read_text())
-    dc = st_cfg["decoder_config"]
+    if (cfg["tts_model_type"], cfg["tts_model_size"], cfg["quantization"]) != (
+        "custom_voice", "0b6", {"bits": 8, "group_size": 64, "mode": "affine"}
+    ):
+        ap.error("Expected the MLX 0.6B CustomVoice affine 8-bit, group-size 64 checkpoint")
+    if args.check_tables:
+        corpus = Path(__file__).resolve().parents[2] / "Resources/corpus.v1.json"
+        check_tables(model_dir, out_dir, cfg, corpus)
+        return
+    out_dir.mkdir(parents=True, exist_ok=True)
 
     # Save Swift config + tokenizer
-    (out_dir / "qwen3_config.json").write_text(json.dumps({
+    swift_config = {
         "im_start_token_id": cfg["im_start_token_id"],
         "im_end_token_id": cfg["im_end_token_id"],
         "tts_bos_token_id": cfg["tts_bos_token_id"],
@@ -506,81 +668,109 @@ def main():
         "codec_think_bos_id": tc["codec_think_bos_id"],
         "codec_think_eos_id": tc["codec_think_eos_id"],
         "vocab_size": tc["vocab_size"],
-        "cp_vocab_size": cp_cfg["vocab_size"],
+        "cp_vocab_size": tc["code_predictor_config"]["vocab_size"],
         "spk_id": tc["spk_id"],
         "codec_language_id": tc["codec_language_id"],
         "spk_is_dialect": tc["spk_is_dialect"],
-    }, ensure_ascii=False, indent=2))
+    }
+    config_path = out_dir / "qwen3_config.json"
+    reuse = args.attention_only or args.predictor_only or args.decoder_only
+    buckets = [32, 64, 128]
+    if reuse:
+        if out_dir.resolve() == args.reuse_dir.resolve() or any(out_dir.glob("qwen3_*")):
+            ap.error("Partial export needs a fresh --out-dir to preserve the previous export")
+        old = json.loads((args.reuse_dir / "qwen3_config.json").read_text())
+        if any(old.get(key) != value for key, value in swift_config.items()):
+            ap.error("Incompatible config in --reuse-dir")
+        if args.predictor_only and old.get("export_version") not in (2, 3):
+            ap.error("--predictor-only requires a strict Talker export in --reuse-dir")
+        if args.decoder_only and old.get("export_version") != 3:
+            ap.error("--decoder-only requires a v3 Talker and CodePredictor export in --reuse-dir")
+        check_tables(model_dir, args.reuse_dir, cfg)
+        if args.predictor_only or args.decoder_only:
+            name = "qwen3_talker.aimodel"
+            shutil.copytree(args.reuse_dir / name, out_dir / name)
+        for name, rows, width in (("qwen3_text_proj.fp16.bin", tc["text_vocab_size"], 2),
+                                  ("qwen3_codec_embed.fp32.bin", tc["vocab_size"], 4)):
+            src = args.reuse_dir / name
+            if src.stat().st_size != rows * tc["hidden_size"] * width:
+                ap.error(f"Incompatible table: {src}")
+            shutil.copy2(src, out_dir / name)
+        if args.decoder_only:
+            name = "qwen3_code_predictor.aimodel"
+            shutil.copytree(args.reuse_dir / name, out_dir / name)
+            # Preserve the actual source predictor settings, including fusion.
+            swift_config.update(old)
+            buckets.append(192)
+            print(f"[OK] Reused embedding tables, Talker and CodePredictor from {args.reuse_dir}")
+        else:
+            name = "qwen3_speech_decoder.aimodel"
+            shutil.copytree(args.reuse_dir / name, out_dir / name)
+            buckets = old.get("decoder_buckets", buckets)
+            print(f"[OK] Reused embedding tables and speech decoder from {args.reuse_dir}")
+    swift_config["export_version"] = 3
+    swift_config["decoder_buckets"] = buckets
+    if not args.decoder_only:
+        swift_config["predictor_precision"] = args.predictor_precision
+        swift_config["predictor_fused"] = args.fuse_predictor
     tok_dir = out_dir / "qwen3_tokenizer"
     tok_dir.mkdir(exist_ok=True)
     shutil.copy2(model_dir / "vocab.json", tok_dir / "vocab.json")
     shutil.copy2(model_dir / "merges.txt", tok_dir / "merges.txt")
 
+    if not args.decoder_only:
+        export_ar(model_dir, out_dir, tc, args)
+    if not reuse or args.decoder_only:
+        export_decoder(model_dir, out_dir, buckets)
+    config_path.write_text(json.dumps(swift_config, ensure_ascii=False, indent=2))
+
+
+def export_ar(model_dir: Path, out_dir: Path, tc: dict, args: argparse.Namespace):
+    cp_cfg = tc["code_predictor_config"]
     print("Loading & dequantizing Qwen3-TTS 0.6B weights...")
-    w = load_dequantized_dict(model_dir / "model.safetensors", group_size=64)
-
-    # Precompute text_projection(text_embedding) in fp16 binary + codec_embedding in fp32 binary
-    with torch.no_grad():
-        te = w["talker.model.text_embedding.weight"]  # [151936, 2048]
-        fc1_w, fc1_b = w["talker.text_projection.linear_fc1.weight"], w["talker.text_projection.linear_fc1.bias"]
-        fc2_w, fc2_b = w["talker.text_projection.linear_fc2.weight"], w["talker.text_projection.linear_fc2.bias"]
-        proj_chunks = []
-        for i in range(0, te.shape[0], 4096):
-            h = F.silu(F.linear(te[i:i + 4096], fc1_w, fc1_b))
-            proj_chunks.append(F.linear(h, fc2_w, fc2_b).half())
-        text_proj_fp16 = torch.cat(proj_chunks, dim=0).numpy().astype("<f2")
-        (out_dir / "qwen3_text_proj.fp16.bin").write_bytes(text_proj_fp16.tobytes())
-        codec_emb_fp32 = w["talker.model.codec_embedding.weight"].float().numpy().astype("<f4")
-        (out_dir / "qwen3_codec_embed.fp32.bin").write_bytes(codec_emb_fp32.tobytes())
-    print(f"[OK] Saved qwen3_text_proj.fp16.bin ({text_proj_fp16.nbytes / 1e6:.1f} MB) & qwen3_codec_embed.fp32.bin")
-
-    # Build Talker
-    talker = Qwen3TalkerCoreAI(tc, max_len=256).eval()
-    t_sd = {}
-    for k, v in w.items():
-        if k.startswith("talker.model.layers."):
-            t_sd[k[len("talker.model."):]] = v
-        elif k == "talker.model.norm.weight":
-            t_sd["norm.weight"] = v
-        elif k == "talker.codec_head.weight":
-            t_sd["codec_head.weight"] = v
-    talker.load_state_dict(t_sd, strict=False)
-    talker.half()
-
-    # Build CodePredictor
-    cp = Qwen3CodePredictorCoreAI(cp_cfg, tc["hidden_size"]).eval()
-    cp_sd = {}
-    for k, v in w.items():
-        if k.startswith("talker.code_predictor.model.layers."):
-            cp_sd[k[len("talker.code_predictor.model."):]] = v
-        elif k == "talker.code_predictor.model.norm.weight":
-            cp_sd["norm.weight"] = v
-        elif k.startswith("talker.code_predictor.model.codec_embedding."):
-            cp_sd[k[len("talker.code_predictor.model."):]] = v
-        elif k.startswith("talker.code_predictor.lm_head."):
-            cp_sd[k[len("talker.code_predictor."):]] = v
-    cp.load_state_dict(cp_sd, strict=False)
-    cp.half()
+    w = load_dequantized_dict(model_dir / "model.safetensors", group_size=64,
+                              attention_only=args.attention_only, predictor_only=args.predictor_only)
+    if not (args.attention_only or args.predictor_only):
+        export_tables(out_dir, w)
+    talker = None if args.predictor_only else Qwen3TalkerCoreAI(tc, max_len=256).eval()
+    mixed = args.predictor_precision == "mixed"
+    cp = Qwen3CodePredictorCoreAI(cp_cfg, tc["hidden_size"], mixed=mixed).eval()
+    load_ar_weights(talker, cp, w)
+    del w
+    if mixed:
+        cp.half()
+    if args.fuse_predictor:
+        fuse_predictor(cp)
+        print("[OK] Packed predictor QKV and gate/up rows, using grouped single-token attention")
 
     # Quantize Talker & CodePredictor weights to INT8 per-block-64
     w_spec = cq.QuantizationSpec(dtype=torch.int8, granularity={"type": "per_block", "block_size": [1, 64]})
+    # A 2-D [1, 64] block is invalid for the 1-D RMSNorm scale. Restrict weight
+    # quantization to the matrices so CPU and GPU keep normalization in float.
+    matrices = cq.ModuleQuantizerConfig(op_input_spec=None, op_output_spec=None, op_state_spec={"weight": w_spec})
     q_cfg = cq.QuantizerConfig(
-        global_config=cq.ModuleQuantizerConfig(op_input_spec=None, op_output_spec=None, op_state_spec={"weight": w_spec}),
+        global_config=None,
+        module_type_configs={
+            "torch.nn.modules.linear.Linear": matrices,
+            "torch.nn.modules.sparse.Embedding": matrices,
+        },
         execution_mode=cq.ExecutionMode.EAGER,
     )
     decomp = get_decomp_table()
 
-    t0 = time.perf_counter()
-    ex_t = (torch.randn(1, 1, tc["hidden_size"]), torch.tensor([0], dtype=torch.int32), torch.zeros(1, 1, 1, 256))
-    qt = cq.Quantizer(talker, q_cfg)
-    qt.prepare(ex_t)
-    talker_q = qt.finalize()
-    ep_t = torch.export.export(talker_q, ex_t).run_decompositions(decomp)
-    prog_t = TorchConverter().add_exported_program(
-        ep_t, input_names=["x", "pos", "attn_mask"], output_names=["logits", "hidden"], entrypoint_name="decode_step"
-    ).to_coreai()
-    prog_t.save_asset(out_dir / "qwen3_talker.aimodel")
-    print(f"[OK] Saved qwen3_talker.aimodel in {time.perf_counter() - t0:.1f}s")
+    if talker is not None:
+        talker.half()
+        t0 = time.perf_counter()
+        ex_t = (torch.randn(1, 1, tc["hidden_size"]), torch.tensor([0], dtype=torch.int32), torch.zeros(1, 1, 1, 256))
+        qt = cq.Quantizer(talker, q_cfg)
+        qt.prepare(ex_t)
+        talker_q = qt.finalize()
+        ep_t = torch.export.export(talker_q, ex_t).run_decompositions(decomp)
+        prog_t = TorchConverter().add_exported_program(
+            ep_t, input_names=["x", "pos", "attn_mask"], output_names=["logits", "hidden"], entrypoint_name="decode_step"
+        ).to_coreai()
+        prog_t.save_asset(out_dir / "qwen3_talker.aimodel")
+        print(f"[OK] Saved qwen3_talker.aimodel in {time.perf_counter() - t0:.1f}s")
 
     t1 = time.perf_counter()
     ex_cp = (torch.randn(1, 1, tc["hidden_size"]), torch.randn(1, 1, tc["hidden_size"]), torch.zeros(15, cp_cfg["vocab_size"]))
@@ -594,14 +784,20 @@ def main():
     prog_cp.save_asset(out_dir / "qwen3_code_predictor.aimodel")
     print(f"[OK] Saved qwen3_code_predictor.aimodel in {time.perf_counter() - t1:.1f}s")
 
-    # Build SpeechDecoder
-    with safe_open(str(model_dir / "speech_tokenizer/model.safetensors"), framework="pt") as f:
-        sw = {k: f.get_tensor(k).float() for k in f.keys() if not k.startswith("encoder.")}
 
-    dec = Qwen3SpeechDecoderCoreAI(dc).eval()
+def decoder_state_dict(sw: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+    """Account for every decoder tensor, including the paired codebook statistics."""
     d_sd = {}
     for k, v in sw.items():
         nk = k[len("decoder."):] if k.startswith("decoder.") else k
+        # Only the encoder direction (latents -> IDs) needs the input projections.
+        if nk in ("quantizer.rvq_first.input_proj.weight", "quantizer.rvq_rest.input_proj.weight"):
+            continue
+        if nk.endswith("._codebook.cluster_usage"):
+            if k.replace("._codebook.cluster_usage", "._codebook.embedding_sum") not in sw:
+                raise ValueError(f"Orphan decoder codebook usage: {k}")
+            continue
+        count = len(d_sd)
         if "._codebook.embedding_sum" in nk:
             base = nk.replace("._codebook.embedding_sum", "")
             usage = sw[k.replace("._codebook.embedding_sum", "._codebook.cluster_usage")].clamp(min=1e-5).unsqueeze(-1)
@@ -629,9 +825,7 @@ def main():
             nk2 = nk2.replace("self_attn.", "").replace("self_attn_layer_scale.scale", "attn_scale").replace("mlp_layer_scale.scale", "mlp_scale")
             d_sd[nk2] = v
         elif nk.startswith("upsample."):
-            parts = nk.split(".")
-            sub = "0" if parts[2] == "0" else "1"
-            d_sd[f"upsample.{parts[1]}.{sub}." + ".".join(parts[3:])] = v
+            d_sd[nk] = v
         elif nk.startswith("decoder.0.conv."):
             d_sd["init_conv.conv." + nk[len("decoder.0.conv."):]] = v
         elif nk.startswith("decoder.5."):
@@ -655,15 +849,25 @@ def main():
                 d_sd[f"{prefix}inv_beta"] = (1.0 / (torch.exp(v) + 1e-9)).view(1, -1, 1)
             else:
                 d_sd[f"blocks.{b_idx}.{sub}.{rest}"] = v
+        if len(d_sd) != count + 1:
+            raise ValueError(f"Unmapped or duplicate decoder tensor: {k}")
+    return d_sd
 
-    dec_sd_keys = set(dec.state_dict().keys()) - {"cos_table", "sin_table"}
-    assert set(d_sd.keys()) == dec_sd_keys, f"Mismatch: missing={dec_sd_keys - set(d_sd.keys())}, extra={set(d_sd.keys()) - dec_sd_keys}"
-    dec.load_state_dict(d_sd, strict=False)
-    print(f"[OK] Loaded {len(d_sd)} SpeechDecoder tensors (strict=True)")
+
+def export_decoder(model_dir: Path, out_dir: Path, buckets: list[int]):
+    dc = json.loads((model_dir / "speech_tokenizer/config.json").read_text())["decoder_config"]
+    with safe_open(str(model_dir / "speech_tokenizer/model.safetensors"), framework="pt") as f:
+        sw = {k: f.get_tensor(k).float() for k in f.keys() if not k.startswith("encoder.")}
+    dec = Qwen3SpeechDecoderCoreAI(dc).eval()
+    d_sd = decoder_state_dict(sw)
+    dec.load_state_dict({**d_sd, "cos_table": dec.cos_table, "sin_table": dec.sin_table}, strict=True)
+    print(f"[OK] Loaded {len(d_sd)} SpeechDecoder tensors from {len(sw)} source entries (strict=True)")
+    del sw, d_sd
 
     t2 = time.perf_counter()
+    decomp = get_decomp_table()
     dec_conv = TorchConverter()
-    for T_len in (32, 64, 128):
+    for T_len in buckets:
         ex_d = (torch.zeros((1, 16, T_len), dtype=torch.int32),)
         ep_d = torch.export.export(dec, ex_d).run_decompositions(decomp)
         dec_conv.add_exported_program(
@@ -671,7 +875,7 @@ def main():
         )
     prog_d = dec_conv.to_coreai()
     prog_d.save_asset(out_dir / "qwen3_speech_decoder.aimodel")
-    print(f"[OK] Saved qwen3_speech_decoder.aimodel in {time.perf_counter() - t2:.1f}s")
+    print(f"[OK] Saved qwen3_speech_decoder.aimodel with {buckets} in {time.perf_counter() - t2:.1f}s")
 
 
 if __name__ == "__main__":

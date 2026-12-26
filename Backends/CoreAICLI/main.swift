@@ -1,5 +1,6 @@
 import BackendCoreAI
 import Foundation
+import VoiceBench
 
 @main
 struct CoreAICLI {
@@ -11,6 +12,8 @@ struct CoreAICLI {
         voice-bench-coreai — Apple Core AI (macOS 27+ / iOS 27+) probe & runner
 
         USAGE
+          voice-bench-coreai --config <BenchmarkConfig.json> [--warmup-ids Z1,E1,Z4] [--rounds 5]
+            One local backend per process. See tools/bench/compare.py for configuration examples.
           voice-bench-coreai --probe
           voice-bench-coreai --inspect <model.aimodel> [--compute auto|cpu|gpu|neuralEngine]
           voice-bench-coreai --smoke <model.aimodel> [--compute auto|cpu|gpu|neuralEngine] [--runs 5]
@@ -25,6 +28,16 @@ struct CoreAICLI {
 
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+
+    if args.contains("--config") {
+      do {
+        try await runCampaign(args)
+      } catch {
+        fputs("campaign failed: \(error)\n", stderr)
+        exit(1)
+      }
+      return
+    }
 
     if args.contains("--probe") {
       let report = CoreAIHardware.probe()
@@ -95,7 +108,10 @@ struct CoreAICLI {
 
         let cases: [(id: String, text: String, voice: String)] = [
           ("zh", "国航幺两三四，跑道洞九左，可以起飞。", "zm_yunxi"),
-          ("en", "Air China one two three four, runway zero niner left, cleared for takeoff.", "am_michael"),
+          (
+            "en", "Air China one two three four, runway zero niner left, cleared for takeoff.",
+            "am_michael"
+          ),
         ]
 
         struct BenchEntry: Codable {
@@ -180,7 +196,11 @@ struct CoreAICLI {
 
         let cases: [(id: String, text: String, voice: String)] = [
           ("zh", "国航幺两三四，跑道洞九左，可以起飞。", "zm_yunxi"),
-          ("en", "Air China one two three four, contact tower on 118.1, runway zero niner left, cleared for takeoff.", "am_michael"),
+          (
+            "en",
+            "Air China one two three four, contact tower on 118.1, runway zero niner left, cleared for takeoff.",
+            "am_michael"
+          ),
           ("zh_long", "国航幺两三四，北京塔台，地面风两七零度五米每秒，修正海压幺零幺三，跑道洞九左，可以起飞。离地后联系进近幺幺九点七。", "zm_yunxi"),
         ]
 
@@ -218,7 +238,8 @@ struct CoreAICLI {
           if let outDir, !lastSamples.isEmpty {
             let dirURL = URL(fileURLWithPath: outDir)
             try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
-            let wavURL = dirURL.appendingPathComponent("kokoro_stream_\(compute.rawValue)_\(c.id).wav")
+            let wavURL = dirURL.appendingPathComponent(
+              "kokoro_stream_\(compute.rawValue)_\(c.id).wav")
             try writePCM16WAV(samples: lastSamples, sampleRate: 24000, to: wavURL)
           }
 
@@ -260,7 +281,10 @@ struct CoreAICLI {
 
         let cases: [(id: String, text: String, speaker: String, lang: String)] = [
           ("zh", "国航幺两三四，跑道洞九左，可以起飞。", "Uncle_Fu", "zh-CN"),
-          ("en", "Air China one two three four, runway zero niner left, cleared for takeoff.", "Ryan", "en-US"),
+          (
+            "en", "Air China one two three four, runway zero niner left, cleared for takeoff.",
+            "Ryan", "en-US"
+          ),
         ]
 
         struct BenchEntry: Codable {
@@ -288,7 +312,8 @@ struct CoreAICLI {
           var lastMetrics: CoreAIQwen3Metrics? = nil
 
           for _ in 0..<runs {
-            let (samples, m) = try await backend.synthesize(text: c.text, speaker: c.speaker, language: c.lang)
+            let (samples, m) = try await backend.synthesize(
+              text: c.text, speaker: c.speaker, language: c.lang)
             mpfList.append(m.msPerFrame)
             decList.append(m.speechDecMs)
             totList.append(m.totalMs)
@@ -346,7 +371,10 @@ struct CoreAICLI {
 
         let cases: [(id: String, text: String, voice: String)] = [
           ("zh", "国航幺两三四，跑道洞九左，可以起飞。", "zh_male"),
-          ("en", "Air China one two three four, runway zero niner left, cleared for takeoff.", "en_male"),
+          (
+            "en", "Air China one two three four, runway zero niner left, cleared for takeoff.",
+            "en_male"
+          ),
         ]
 
         struct BenchEntry: Codable {
@@ -396,7 +424,8 @@ struct CoreAICLI {
           if let outDir, !lastSamples.isEmpty {
             let dirURL = URL(fileURLWithPath: outDir)
             try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
-            let wavURL = dirURL.appendingPathComponent("cosyvoice\(ver.rawValue)_\(compute.rawValue)_\(c.id).wav")
+            let wavURL = dirURL.appendingPathComponent(
+              "cosyvoice\(ver.rawValue)_\(compute.rawValue)_\(c.id).wav")
             try writePCM16WAV(samples: lastSamples, sampleRate: 24000, to: wavURL)
           }
 
@@ -468,4 +497,141 @@ private func writePCM16WAV(samples: [Float], sampleRate: Int, to url: URL) throw
     withUnsafeBytes(of: q.littleEndian) { data.append(contentsOf: $0) }
   }
   try data.write(to: url, options: .atomic)
+}
+
+// Keep command parsing and per-utterance diagnostic files outside the inference graph.
+private struct MeasuredBackend: SpeechBackend, BenchmarkDiagnostics {
+  let engine: any SpeechBackend
+  let metadata: [String: String]
+
+  func generate(_ request: Request, emit: @escaping @Sendable ([Float], Int) -> Void) async throws {
+    try await engine.generate(request, emit: emit)
+  }
+
+  func encodeLastMeasurement() throws -> Data? {
+    let encoder = JSONEncoder()
+    encoder.nonConformingFloatEncodingStrategy = .convertToString(
+      positiveInfinity: "Infinity", negativeInfinity: "-Infinity", nan: "NaN")
+    if let k = engine as? CoreAIKokoroBackend { return try encoder.encode(k.lastMetrics) }
+    if let c = engine as? CoreAICosyVoiceBackend { return try encoder.encode(c.lastMetrics) }
+    if let q = engine as? CoreAIQwen3Backend { return try encoder.encode(q.lastMetrics) }
+    return nil
+  }
+}
+
+private func makeCoreAI(_ p: [String: String], stream: Bool) async throws -> MeasuredBackend {
+  func read<T: LosslessStringConvertible>(_ key: String, _ fallback: T) throws -> T {
+    guard let string = p[key] else { return fallback }
+    guard let value = T(string) else { throw CorpusError.message("Invalid value for \(key)") }
+    return value
+  }
+  func preference(_ key: String) throws -> CoreAIComputePreference? {
+    guard let string = p[key] else { return nil }
+    guard let value = CoreAIComputePreference(rawValue: string) else {
+      throw CorpusError.message("Invalid compute preference for \(key)")
+    }
+    return value
+  }
+  func check(_ extra: Set<String>) throws {
+    let unknown = Set(p.keys).subtracting(["model", "voice", "compute", "revision"]).subtracting(
+      extra)
+    if !unknown.isEmpty { throw CorpusError.message("Unknown backend keys: \(unknown.sorted())") }
+  }
+  guard let voice = p["voice"], !voice.isEmpty else {
+    throw CorpusError.message("Choose one voice for the entire run")
+  }
+  let device = try preference("compute") ?? .auto
+  let engine: any SpeechBackend
+  let model = p["model"] ?? ""
+  switch model {
+  case "kokoro":
+    try check([
+      "decoder", "encoder_path", "decoder_path", "segmentation", "pronunciation",
+      "trim", "padding", "speed",
+    ])
+    guard let segmentation = CoreAIKokoroSegmentation(rawValue: p["segmentation"] ?? "automatic"),
+      let phonetics = CoreAIKokoroPronunciation(rawValue: p["pronunciation"] ?? "atc"),
+      !stream || segmentation != .whole
+    else { throw CorpusError.message("Invalid Kokoro pronunciation or segmentation for mode") }
+    engine = try await CoreAIKokoroBackend(
+      encoderPath: p["encoder_path"] ?? ".local/coreai/kokoro_encoder.aimodel",
+      decoderPath: p["decoder_path"] ?? ".local/coreai/kokoro_decoder.aimodel",
+      preference: device, decoderPreference: preference("decoder"), voice: voice,
+      pronunciation: phonetics, segmentation: segmentation, trimSilence: read("trim", true),
+      decoderPadding: read("padding", 0), requestSpeed: read("speed", 1))
+  case "qwen3":
+    try check([
+      "base_dir", "temperature", "top_k", "penalty", "max_tokens", "talker", "predictor", "decoder",
+      "trace_codes",
+    ])
+    guard !stream else { throw CorpusError.message("Use MLX for native Qwen3 streaming") }
+    engine = try await CoreAIQwen3Backend(
+      baseDir: p["base_dir"] ?? ".local/coreai/qwen3-v3-mixed", preference: device, speaker: voice,
+      temperature: read("temperature", 0), topK: read("top_k", 50),
+      repetitionPenalty: read("penalty", 1.05), maxTokens: read("max_tokens", 128),
+      talkerPreference: preference("talker"), predictorPreference: preference("predictor"),
+      decoderPreference: preference("decoder"), traceCodes: read("trace_codes", false))
+  case "cosyvoice2", "cosyvoice3":
+    try check([
+      "base_dir", "refs_dir", "steps", "llm", "flow_enc", "flow_est", "hift", "chunk_tokens", "chunk_policy", "prefill_block", "sampler",
+    ])
+    guard let refs = p["refs_dir"], !refs.isEmpty else {
+      throw CorpusError.message("Select an independent reference directory")
+    }
+    engine = try await CoreAICosyVoiceBackend(
+      version: model == "cosyvoice2" ? .v2 : .v3, baseDir: p["base_dir"], refsDir: refs,
+      preference: device, voice: voice, flowSteps: read("steps", 10),
+      llmPreference: preference("llm"), flowEncPreference: preference("flow_enc"),
+      flowEstPreference: preference("flow_est"), hiftPreference: preference("hift"),
+      chunkTokens: read("chunk_tokens", 25), chunkPolicy: p["chunk_policy"] ?? "fixed",
+      prefillBlock: read("prefill_block", 1),
+      sampler: p["sampler"] ?? "sort")
+  default:
+    throw CorpusError.message("Unknown Core AI model: \(model)")
+  }
+  var meta = engine.metadata
+  meta["model_id"] = meta["model"] ?? model
+  meta["model_revision"] = p["revision"] ?? "local"
+  meta["voice"] = voice
+  return MeasuredBackend(engine: engine, metadata: meta)
+}
+
+private func runCampaign(_ args: [String]) async throws {
+  guard args.count.isMultiple(of: 2) else {
+    throw CorpusError.message("Expected option/value pairs")
+  }
+  var opts: [String: String] = [:]
+  for i in stride(from: 0, to: args.count, by: 2) {
+    guard ["--config", "--warmup-ids", "--rounds"].contains(args[i]), opts[args[i]] == nil else {
+      throw CorpusError.message("Unexpected campaign option: \(args[i])")
+    }
+    opts[args[i]] = args[i + 1]
+  }
+  guard let file = opts["--config"], let rounds = Int(opts["--rounds"] ?? "1"), rounds > 0 else {
+    throw CorpusError.message("Expected --config and positive --rounds")
+  }
+  let cfg = try JSONDecoder().decode(
+    BenchmarkConfig.self, from: Data(contentsOf: URL(fileURLWithPath: file)))
+  guard cfg.backendName == "coreai", !cfg.simulated, cfg.attempt > 0, cfg.timeoutSeconds.isFinite,
+    cfg.timeoutSeconds > 0, cfg.timeoutSeconds <= 3600,
+    !FileManager.default.fileExists(atPath: cfg.outputDir + "/sentences.csv")
+  else { throw CorpusError.message("Invalid Core AI config or output directory already used") }
+  let backend = try await makeCoreAI(cfg.backendConfig, stream: cfg.stream)
+  let factory: BackendFactory = { _ in backend }
+  if let warm = opts["--warmup-ids"] {
+    var w = cfg
+    w.phase = "warmup"
+    w.attempt = 0
+    w.sampleIDs = warm.split(separator: ",").map(String.init)
+    guard !(w.sampleIDs ?? []).isEmpty else { throw CorpusError.message("Empty warmup") }
+    let summary = try await Benchmark.execute(factory, config: w)
+    guard summary.failed == 0 else { throw CorpusError.message("Warmup failed") }
+  }
+  for i in 0..<rounds {
+    var c = cfg
+    c.round += i
+    let summary = try await Benchmark.execute(factory, config: c)
+    print(String(decoding: try JSONEncoder().encode(summary), as: UTF8.self))
+    guard summary.failed == 0 else { throw CorpusError.message("Run contains failed utterances") }
+  }
 }

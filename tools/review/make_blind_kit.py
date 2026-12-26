@@ -12,6 +12,27 @@ import random
 import shutil
 
 
+def iter_candidates(path):
+    """Resolve each audio path against its own CSV, including failed attempts."""
+    source = os.path.abspath(path)
+    with open(source, newline="", encoding="utf-8-sig") as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            yield {
+                "source_csv": source,
+                "source_line": reader.line_num,
+                "source_audio": os.path.join(os.path.dirname(source), row.get("audio_path") or ""),
+                "row": row,
+            }
+
+
+def anonymize(candidates, seed):
+    ordered = list(candidates)
+    random.Random(seed).shuffle(ordered)
+    for i, candidate in enumerate(ordered, start=1):
+        yield f"B{i:04d}", candidate
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--csv", action="append", required=True, help="one or more sentences.csv files")
@@ -30,27 +51,13 @@ def main():
         texts = {e["id"]: e["text"] for e in corpus.get("entries", [])}
 
     wanted = set(args.samples.split(","))
-    candidates = []
-    for csv_path in args.csv:
-        base = os.path.dirname(os.path.abspath(csv_path))
-        with open(csv_path, newline="", encoding="utf-8") as f:
-            for row in csv.DictReader(f):
-                if row.get("sample_id") not in wanted:
-                    continue
-                if row.get("phase") not in allowed_phases:
-                    continue
-                if row.get("status") != "ok" and not args.include_errors:
-                    continue
-                audio = os.path.join(base, row.get("audio_path", ""))
-                if not os.path.isfile(audio):
-                    continue
-                candidates.append({
-                    "source_csv": os.path.abspath(csv_path),
-                    "source_audio": audio,
-                    "row": row,
-                })
-    rng = random.Random(args.seed)
-    rng.shuffle(candidates)
+    candidates = [
+        item for path in args.csv for item in iter_candidates(path)
+        if item["row"].get("sample_id") in wanted
+        and item["row"].get("phase") in allowed_phases
+        and (item["row"].get("status") == "ok" or args.include_errors)
+        and os.path.isfile(item["source_audio"])
+    ]
 
     audio_dir = os.path.join(args.out, "audio")
     os.makedirs(audio_dir, exist_ok=True)
@@ -62,8 +69,7 @@ def main():
         writer = csv.writer(f)
         writer.writerow(["anonymous_id", "audio_file", "language_hint", "transcription",
                          "key_fields_all_correct", "same_seat_voice", "notes", "listener", "date"])
-        for i, c in enumerate(candidates):
-            token = f"B{i+1:04d}"
+        for token, c in anonymize(candidates, args.seed):
             dst = os.path.join(audio_dir, token + ".wav")
             shutil.copyfile(c["source_audio"], dst)
             row = c["row"]

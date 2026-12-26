@@ -24,6 +24,7 @@ let package = Package(
   ],
   targets: [
     .target(name: "VoiceBench"),
+    .target(name: "KokoroText"),
     .executableTarget(name: "VoiceCLI", dependencies: ["VoiceBench"]),
     .target(
       name: "BackendCoreML",
@@ -34,7 +35,8 @@ let package = Package(
     .executableTarget(
       name: "voice-bench-coreml", dependencies: ["VoiceBench", "BackendCoreML"],
       path: "Backends/CoreMLCLI"),
-    .target(name: "BackendCoreAI", dependencies: ["VoiceBench"], path: "Backends/CoreAI"),
+    .target(
+      name: "BackendCoreAI", dependencies: ["VoiceBench", "KokoroText"], path: "Backends/CoreAI"),
     .executableTarget(
       name: "voice-bench-coreai", dependencies: ["VoiceBench", "BackendCoreAI"],
       path: "Backends/CoreAICLI"),
@@ -42,6 +44,7 @@ let package = Package(
       name: "BackendMLX",
       dependencies: [
         "VoiceBench",
+        "KokoroText",
         .product(name: "MLXAudioTTS", package: "mlx-audio-swift"),
         .product(name: "MLXAudioCore", package: "mlx-audio-swift"),
       ], path: "Backends/MLX"),
@@ -59,6 +62,7 @@ let package = Package(
       ], path: "Sources/VoiceDemo"),
     .executableTarget(name: "RenderProbe"),
     .testTarget(name: "VoiceBenchTests", dependencies: ["VoiceBench"]),
+    .testTarget(name: "MLXTests", dependencies: ["BackendMLX"]),
     .testTarget(
       name: "CoreAITests", dependencies: ["BackendCoreAI", "VoiceBench"], path: "Tests/CoreAITests"),
   ]

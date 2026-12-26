@@ -24,7 +24,10 @@ def read_wav(path):
         channels = w.getnchannels()
         width = w.getsampwidth()
         rate = w.getframerate()
-        frames = w.readframes(w.getnframes())
+        count = w.getnframes()
+        frames = w.readframes(count)
+    if len(frames) != count * width * channels:
+        raise ValueError("truncated WAV")
     if width != 2:
         raise ValueError("expected 16-bit PCM")
     data = np.frombuffer(frames, dtype="<i2").astype(np.float32) / 32768.0
@@ -73,8 +76,7 @@ def compress(samples, rate):
     return out
 
 
-def process(in_path, out_path):
-    samples, rate = read_wav(in_path)
+def vhf_samples(samples, rate):
     filtered = bandpass(samples, rate)
     # Normalize to avoid clipping after bandpass, then light compression.
     peak = float(np.max(np.abs(filtered))) if len(filtered) else 0.0
@@ -84,6 +86,12 @@ def process(in_path, out_path):
     peak2 = float(np.max(np.abs(compressed))) if len(compressed) else 0.0
     if peak2 > 0.98:
         compressed = compressed / peak2 * 0.98
+    return compressed
+
+
+def process(in_path, out_path):
+    samples, rate = read_wav(in_path)
+    compressed = vhf_samples(samples, rate)
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     write_wav(out_path, compressed, rate)
     return {

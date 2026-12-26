@@ -89,6 +89,27 @@ final class FastQwen3SpeechDecoder: Module {
     return clip(full, min: -1, max: 1)
   }
 
+  /// Whole Base uses the upstream continuous decoder state over the entire ICL
+  /// sequence. Drop an integer number of reference frames, including across steps.
+  func decode(_ codes: MLXArray, referenceCodes: MLXArray) throws -> MLXArray {
+    resetStreamingState()
+    defer { resetStreamingState() }
+    let all = concatenated([referenceCodes, codes], axis: 2)
+    let referenceFrames = referenceCodes.dim(2)
+    var parts: [MLXArray] = []
+    for start in stride(from: 0, to: all.dim(2), by: 300) {
+      try Task.checkCancellation()
+      let end = min(start + 300, all.dim(2))
+      let wav = streamingStep(all[0..., 0..., start..<end])
+      eval(wav)
+      if end > referenceFrames {
+        let cut = max(0, referenceFrames - start) * totalUpsample
+        parts.append(wav[cut...])
+      }
+    }
+    return concatenated(parts, axis: 0)
+  }
+
   private func forward(_ codes: MLXArray) -> MLXArray {
     // codes: [B, numQ, T] -> NLC [B, T, C] throughout!
     var h = quantizer.decode(codes)
@@ -249,7 +270,7 @@ final class FastQwen3SpeechDecoder: Module {
     let decoder = FastQwen3SpeechDecoder(config: config, dtype: dtype)
     let pairs = mapped.map { ($0.key, $0.value) }
     try decoder.update(
-      parameters: ModuleParameters.unflattened(pairs), verify: [.noUnusedKeys, .shapeMismatch])
+      parameters: ModuleParameters.unflattened(pairs), verify: .all)
     eval(decoder.parameters())
     decoder.prepareForInference()
     return decoder

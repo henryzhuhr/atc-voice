@@ -46,7 +46,7 @@ ps -Ao pid,pcpu,pmem,etime,comm -r | head -15
 | 子命令 | 参数 | 作用 |
 | --- | --- | --- |
 | `calibrate` | `--out <dir>`（必填）`[--quick]` `[--shade-iterations <n>]` | 自动调参（或手动指定 `shade_iterations` 后只做验证），写 `<out>/config.json` 与 `<out>/calibration.json` |
-| `run` | `--config <path>`（必填）`--out <dir>`（必填）`[--warmup 10]` `[--duration 60]` `[--fps 60]` `[--label baseline]` | 固定配置负载：先预热后采样；写 `<out>/frames.csv`、`<out>/summary.json`，并把配置复制为 `<out>/config.json` |
+| `run` | `--config <path>`（必填）`--out <dir>`（必填）`[--warmup 10]` `[--duration 60]` `[--fps 60]` `[--label baseline]` `[--stop-file <path>]` | 固定配置负载：先预热后采样；写 `<out>/frames.csv`、`<out>/summary.json`，并把配置复制为 `<out>/config.json` |
 | `info` | 无 | 打印设备 / 系统 / 构建 / 默认参数 / 目标的 JSON |
 | `--help` / `--version` | | 用法与版本 |
 
@@ -147,6 +147,15 @@ frame_index,wall_ms_since_start,interval_ms,gpu_ms
 - `gpu_ms`：上述 command buffer 的 GPU 执行时长（毫秒）。
 - 所有毫秒值写 4 位小数（µs 分辨率）；`frames.csv` 只包含采样帧，不含预热。
 
+指定 `--stop-file` 时，探针每 30 帧检查一次文件是否出现。发现文件后，按已测节拍结束并写出完整汇总。
+`requested_duration_s` 表示采样上限，`expected_frames` 仅计实际采样期内的计划帧。该模式会在原四列后追加以下字段。
+
+- `tick_index` 是该帧对应的计划节拍序号，跳过的序号表示错过的节拍。
+- `start_ticks`、`end_ticks` 是编码前与 GPU 完成等待返回后的 Mach 时钟值。`memory_ticks` 记录每帧完成后的内存采样时刻。
+- `allocated_bytes`、`rss_bytes`、`footprint_bytes` 分别记录渲染进程的 Metal 分配、RSS 和物理内存占用。
+- `summary.json` 的 `timestamps` 提供起止时刻和实际节拍周期，单位均为 Mach ticks。
+  乘以 `system.mach_timebase_numer` 再除以 `system.mach_timebase_denom` 即可与 VoiceBench 单调时钟纳秒值对齐。
+
 ### 百分位与汇总
 
 - `P50/P95/P99` 采用**最近秩、不插值**：对升序样本取 `sorted[ceil(p·n) − 1]`（偶数个数的 P50 取较低中位）。
@@ -219,41 +228,42 @@ frame_index,wall_ms_since_start,interval_ms,gpu_ms
 `tools/render/recompute.py` 只用标准库从 `frames.csv` 独立重算 GPU 的 P50/P95/P99/max、间隔统计、长间隔数，
 并核对 `summary.json` 的对应字段与 `frames + dropped_frames == expected_frames`（不依赖探针代码）。
 
-## 8. 作为子进程与 TTS 带载并行
+## 8. 仅渲染基线与 TTS 带载对照
 
-`render-probe run` 是普通 CLI 子进程，不依赖窗口/前台；可后台启动，stdout 打进度（每 5 s 一行，最终落盘）。
-建议 lead 的用法：
+用同一发布构建和校准配置采集两组数据。以下示例用模拟语音检查时间窗口。
+实际测量时，将 `--` 后的命令替换为对应的原生后端命令并核对输出目录。
+MLX 和 Core ML 使用 `--load-condition render`，Core AI 在配置中设 `"loadCondition": "render"`。
 
 ```bash
-BIN=.build/debug/render-probe
-CFG=results/render/calibration/config.json
-OUT=results/render/runs/tts-<tag>          # 每次带载单独目录
-
-$BIN run --config "$CFG" --out "$OUT" --warmup 10 --duration 60 --label "tts-<tag>" \
-  > "$OUT.log" 2>&1 &
-PROBE_PID=$!
-
-# 等预热结束、进入采样（约 --warmup 秒；stdout 出现 "[render-probe] t=5.0s/..." 即已采样 ≥5 s，
-# 通常约在启动后 warmup+5 s；也可直接睡 warmup+1 s 后启动 TTS）
-# 再启动 TTS 负载，使 TTS 的主要运行时间落在采样窗口内；若 TTS 跑得更久，调大 --duration。
-
-# 等待探针自然退出（约 warmup + duration 秒）；它不会自动结束 TTS
-wait $PROBE_PID
+swift build -c release --product render-probe
+swift build -c release --product voice-bench
+DIR=results/render/release
+CFG="$DIR/calibration/config.json"
+.build/release/render-probe calibrate --out "$DIR/calibration"
+python3 tools/render/run.py --config "$CFG" --out "$DIR/baseline"
+python3 tools/render/run.py --config "$CFG" --out "$DIR/loaded" \
+  --baseline "$DIR/baseline" --sentences "$DIR/voice/sentences.csv" --timeout 7200 -- \
+  .build/release/voice-bench run --out "$DIR/voice" --load-condition render --simulated --ids Z1,E1
+python3 tools/render/recompute.py "$DIR/loaded"
 ```
 
-- 建议 TTS 在 `warmup` 期间或采样前 5–10 s 启动（先让渲染达到稳定状态，再看带载差异）；基线用同一
-  `config.json`、同一 `--warmup/--duration/--fps` 在不跑 TTS 时执行（例如 `results/render/baseline/`）。
-- 每次带载保留：`$OUT/config.json`、`frames.csv`、`summary.json`、stdout 日志、TTS 自身结果、以及一份
-  `ps` 快照；对比 `summary` 的 `gpu_ms` P50/P95/P99/max、`dropped_frames`、`long_interval_frames`、
-  `pacing_quality.start_lateness_ms`、`actual_fps` 和 `frames.csv` 的逐帧 `gpu_ms`/`interval_ms`。
-- 若 TTS 用 GPU：渲染 command buffer 的 GPU 执行时长可能上升；若 GPU 被占满，`interval_ms`/掉帧也可能上升。
-  若 `gpu_ms` 基本不变但 `interval_ms`/掉帧上升，先看 `pacing_quality` 与 CPU 占用（可能是 CPU 调度而非 GPU）。
-- `allocated_bytes` 只统计**探针进程**通过其 `MTLDevice` 的分配，不包含 TTS 的权重/激活内存；TTS 内存由 TTS
-  harness 单独统计，不要相加或相减后声称总 GPU 占用。
-- 探针在采样期间每帧占约 1 个 CPU 线程（含 0.35 ms 忙等）并持续占用 GPU；这本身是负载的一部分。若研究 TTS
-  的 CPU 延迟，请把探针视为与渲染并发的系统负载，不要把它当作纯 GPU 隔离器。
-- 本探针只给「渲染负载下的帧耗时/掉帧」观测；它不能证明 TTS 对真实游戏无影响。比较条件必须同一配置、
-  同一机器状态、同一 warmup/duration，且注明是否独占（`ps` 快照）。
+- 驱动只依赖 Python 标准库。用 `python3 tools/render/test_run.py` 可独立验证模拟时间线和进程清理，无需 Metal。
+- 每次为 `--out` 和 `--sentences` 使用新路径。基线默认预热 10 秒、采样 60 秒。带载组等首批采样帧出现后启动语音命令，
+  在命令退出时通知探针收尾，持续时间无需预估。`--startup-timeout` 包含探针预热，`--timeout` 限制整条命令，
+  后端单句超时仍由语音命令设置。失败保留日志和已有样本，超时退出码为 124。
+- `run.json` 记录命令、时钟与退出状态。`frames.csv` 和 `summary.json` 覆盖完整渲染采样期。
+  `overlap.json` 仅统计 `sentences.csv` 中除 `phase=warmup` 外各次尝试的 `[start_uptime_ns,end_uptime_ns)`。
+  窗口排除加载、句间写盘和退出。失败请求如有完整时间戳也计入，另报 `failed`。省略 `--sentences` 时改用整个子进程存活期，
+  标记为 `command_including_load_and_exit`，该口径仅供诊断。
+- `actual_fps` 为窗口内实际启动帧数除以窗口总秒数。短窗口切分会使数值波动。掉帧按窗口内的计划节拍和对应帧号统计。
+  没有计划节拍时帧率和掉帧比例留空。`gpu_ms` 只取首尾均在同一句推理内的完整帧。
+  `interval_ms` 要求前后两次帧启动都在同一句内。查看分位数时同时核对各自样本量。
+- `overlapping_interval_ms` 补充统计跨句首、句尾的慢帧。只要相邻两帧启动之间的时间与任一窗口有正时长重叠，
+  就计入完整间隔，跨多句只计一次。该口径包含句外耗时。`overlapping_long_interval_frames` 统计其中超过 1.5 个节拍的间隔数。
+  `loaded_minus_baseline` 同时列出 P50、P95、P99、样本量和长间隔数的差值。数量差受采样时长影响。
+- `render_memory` 只取窗口内的内存采样点。`voice_peak_rss_mb` 取逐句上报的峰值 RSS，按 MiB 计。
+  渲染与语音分开统计。不同测量时长优先比较掉帧比例，`loaded_minus_baseline` 给出带载减去基线的差值。
+  代理场景的变化只反映本次竞争条件，不能据此判断真实游戏帧率或具体设备调度。
 
 ## 9. 限制与风险（必读）
 

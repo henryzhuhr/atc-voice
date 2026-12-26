@@ -1,5 +1,6 @@
 import CoreAI
 import Foundation
+import Synchronization
 import VoiceBench
 
 public enum CoreAIBackendError: Error, LocalizedError, CustomStringConvertible, Sendable {
@@ -20,6 +21,27 @@ public enum CoreAIBackendError: Error, LocalizedError, CustomStringConvertible, 
       return "CoreAIBackendError[invalid_output]: \(msg)"
     case .unimplementedTTS(let msg):
       return "CoreAIBackendError[unimplemented_tts]: \(msg)"
+    }
+  }
+}
+
+/// Keep at most one executable per exported shape and model. Repeated
+/// loadFunction calls can otherwise grow the process footprint every request.
+/// KV states, inputs and output buffers belong to the request, never this cache.
+final class CoreAIFunctions: Sendable {
+  let model: AIModel
+  private let functions = Mutex<[String: InferenceFunction]>([:])
+
+  init(_ model: AIModel) { self.model = model }
+
+  func load(_ name: String) throws -> InferenceFunction {
+    try functions.withLock { entries in
+      if let existing = entries[name] { return existing }
+      guard let fn = try model.loadFunction(named: name) else {
+        throw CoreAIBackendError.functionNotFound(name, available: model.functionNames)
+      }
+      entries[name] = fn
+      return fn
     }
   }
 }

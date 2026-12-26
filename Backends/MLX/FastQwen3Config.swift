@@ -1,6 +1,25 @@
 import Foundation
 import MLX
 
+/// The CodePredictor is a child of the Talker module, but has its own decode graph.
+enum FastQwen3Target: String, Sendable {
+  case none
+  case cp
+  case talker
+  case both
+
+  var includesCP: Bool { self == .cp || self == .both }
+  var includesTalker: Bool { self == .talker || self == .both }
+
+  init(_ config: [String: String], key: String) throws {
+    let value = nonEmpty(config[key])?.lowercased() ?? "none"
+    guard let target = Self(rawValue: value) else {
+      throw MLXBackendError.invalidConfiguration("\(key) must be none|cp|talker|both")
+    }
+    self = target
+  }
+}
+
 // MARK: - Quantization config
 
 struct FastQuantizationSpec: Decodable, Sendable {

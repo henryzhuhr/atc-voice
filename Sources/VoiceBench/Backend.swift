@@ -22,6 +22,12 @@ public protocol SpeechBackend {
   func generate(_ request: Request, emit: @escaping @Sendable ([Float], Int) -> Void) async throws
 }
 
+/// Optional per-request diagnostics. Serialize after timing so the backend can retain
+/// its native counters without putting JSON encoding on the PCM path.
+public protocol BenchmarkDiagnostics {
+  func encodeLastMeasurement() throws -> Data?
+}
+
 public typealias BackendFactory = @Sendable ([String: String]) async throws -> any SpeechBackend
 
 public enum Benchmark {
