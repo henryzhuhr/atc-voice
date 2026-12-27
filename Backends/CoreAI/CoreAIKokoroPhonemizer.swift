@@ -4,6 +4,7 @@ import KokoroText
 public typealias CoreAIKokoroPronunciation = KokoroPronunciation
 public typealias CoreAIKokoroPhonetics = KokoroPhonetics
 public typealias CoreAIKokoroPhonemizer = KokoroPhonemizer
+public typealias CoreAIKokoroStyleRow = KokoroStyleRow
 
 extension KokoroPhonemizer {
   public static let defaultVocabPath = ".local/coreai/kokoro_vocab.json"

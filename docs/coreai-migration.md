@@ -138,9 +138,9 @@
 2. **全本地离线工作台**：`voice-demo`（`http://127.0.0.1:8765`）已接入 12 个本地模型（含 `kokoro-coreai`、`cosyvoice2-coreai`、`cosyvoice3-coreai`），运行需要预备本地资源和缓存。界面中的 Qwen3 使用 MLX，Core AI 版本从基准命令行调用。
 3. **测试与 CLI 基准**：`VoiceBenchTests`（20/20）+ `CoreAITests`（3/3）全部通过；`voice-bench-coreai` 支持 `--kokoro-bench`、`--kokoro-stream-bench`、`--qwen3-bench`、`--cosyvoice2-bench`、`--cosyvoice3-bench`。
 
-### 6.2 初次准备与工作台启动
+### 6.2 首轮多模型环境的历史复现
 
-> 说明：`.local/` 下的模型权重与 `.aimodel` 产物不入 Git；换机后按以下顺序重建：
+> **当前本机只保留两套 MLX 权重。** 请按[本地工作台与试听](kokoro-voices.md#只用两套本地权重)操作。以下是首轮复现步骤，第一步会再次下载多套模型。运行现有工作台无需执行这些步骤。`.local/` 下的权重与导出图均不入 Git。
 
 ```bash
 # 1. 下载全部离线模型与 CosyVoice 权重

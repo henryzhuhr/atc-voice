@@ -786,7 +786,8 @@ def main():
     cfg = json.loads((model_dir / "config.json").read_text())
     enc = KokoroEncoderCoreAI(cfg).eval()
     dec = None if args.masked_encoder else KokoroDecoderCoreAI(cfg).eval()
-    load_kokoro_weights(enc, dec, model_dir / "kokoro-v1_0.safetensors")
+    name = "kokoro-v1_1-zh" if "ㄅ" in cfg["vocab"] else "kokoro-v1_0"
+    load_kokoro_weights(enc, dec, model_dir / f"{name}.safetensors")
 
     decomp = get_decomp_table()
     ref_s = torch.randn(1, 256, dtype=torch.float32)

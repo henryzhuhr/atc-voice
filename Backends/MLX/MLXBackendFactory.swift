@@ -8,6 +8,19 @@ import VoiceBench
 // MARK: - Factory
 
 public enum MLXBackendFactory {
+  /// Check the existing local snapshot without loading its tensors or creating an overlay.
+  package static func localQwenDirectory() -> String? {
+    let env = ProcessInfo.processInfo.environment
+    let overlay = ".local/mlxswift/models/" + MLXBackendInfo.defaultModelID.replacingOccurrences(
+      of: "/", with: "_")
+    if nonEmpty(env["MLX_TTS_MODEL_PATH"]) == nil, nonEmpty(env["MLX_TTS_MODEL_ID"]) == nil,
+      FileManager.default.fileExists(atPath: overlay + "/tokenizer.json")
+    {
+      return overlay
+    }
+    return try? MLXModelSource(config: [:], env: env).directory.path
+  }
+
   /// Load one model and return a ready backend. This function performs model loading
   /// only (no warmup generation); the CLI logs the elapsed load time to stderr for
   /// cold-start accounting. `generate` never loads weights.

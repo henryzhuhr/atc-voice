@@ -1,4 +1,5 @@
 import CoreAI
+import CryptoKit
 import Foundation
 import KokoroText
 import VoiceBench
@@ -199,6 +200,10 @@ public struct CoreAIKokoroStreamMetrics: Codable, Sendable {
 /// also times any split retries, postprocessing and delivery to the consumer.
 public struct CoreAIKokoroMetrics: Codable, Sendable {
   public let voice: String
+  public let styleRow: Int
+  public let styleSHA256: String
+  public let tokenIDs: [Int32]
+  public let tokenDurations: [Int]
   public let phonetics: CoreAIKokoroPhonetics
   public let computePreference: String
   public let decoderPreference: String
@@ -241,6 +246,7 @@ public final class CoreAIKokoroBackend: SpeechBackend, @unchecked Sendable {
   private let requestSpeed: Float
   private let phonemizer: CoreAIKokoroPhonemizer
   private let voicesDir: String
+  private let styleRow: KokoroStyleRow
   private let fixedVoice: String?
   private let segmentation: CoreAIKokoroSegmentation
   private let trimSilence: Bool
@@ -257,6 +263,7 @@ public final class CoreAIKokoroBackend: SpeechBackend, @unchecked Sendable {
     voicesDir: String = ".local/coreai/kokoro_voices",
     vocabURL: URL = URL(fileURLWithPath: CoreAIKokoroPhonemizer.defaultVocabPath),
     lexicons: CoreAIKokoroPhonemizer.Lexicons = .benchmark,
+    styleRow: KokoroStyleRow = .legacy,
     preference: CoreAIComputePreference = .auto,
     decoderPreference: CoreAIComputePreference? = nil,
     voice: String? = nil,
@@ -277,6 +284,7 @@ public final class CoreAIKokoroBackend: SpeechBackend, @unchecked Sendable {
     self.segmentation = segmentation
     self.trimSilence = trimSilence
     self.voicesDir = voicesDir
+    self.styleRow = styleRow
     self.phonemizer = try CoreAIKokoroPhonemizer(
       vocabURL: vocabURL, lexicons: lexicons, pronunciation: pronunciation)
 
@@ -313,6 +321,9 @@ public final class CoreAIKokoroBackend: SpeechBackend, @unchecked Sendable {
       "decoder_preference": self.decoderPreference.rawValue,
       "encoder_path": encoderPath,
       "decoder_path": decoderPath,
+      "voices_dir": voicesDir,
+      "vocab_path": vocabURL.path,
+      "style_row": styleRow.rawValue,
       "decoder_buckets": self.decoderBuckets.map(String.init).joined(separator: ","),
       "decoder_padding_frames": String(decoderPadding),
       "request_speed": String(requestSpeed),
@@ -327,7 +338,7 @@ public final class CoreAIKokoroBackend: SpeechBackend, @unchecked Sendable {
     ]
   }
 
-  private func loadVoiceRow(voice: String, tokenCount: Int) throws -> [Float] {
+  private func loadVoiceRow(voice: String, index: Int) throws -> [Float] {
     let allFloats: [Float] = try lock.withLock {
       if let cached = voiceCache[voice] { return cached }
       guard !voice.isEmpty, voice.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }) else {
@@ -339,19 +350,19 @@ public final class CoreAIKokoroBackend: SpeechBackend, @unchecked Sendable {
         throw CoreAIBackendError.modelNotFound(path)
       }
       let data = try Data(contentsOf: url)
-      guard !data.isEmpty, data.count.isMultiple(of: 256 * MemoryLayout<Float>.size) else {
+      guard data.count == 510 * 256 * MemoryLayout<Float>.size else {
         throw CoreAIBackendError.invalidOutput("Invalid Kokoro voice table '\(voice)'")
       }
       let arr = data.withUnsafeBytes { raw in
         Array(raw.bindMemory(to: Float.self))
       }
+      guard arr.allSatisfy(\.isFinite) else {
+        throw CoreAIBackendError.invalidOutput("Non-finite Kokoro voice table '\(voice)'")
+      }
       voiceCache[voice] = arr
       return arr
     }
-    guard tokenCount < allFloats.count / 256 else {
-      throw CoreAIBackendError.invalidOutput("Missing Kokoro style row \(tokenCount) for \(voice)")
-    }
-    let start = tokenCount * 256
+    let start = index * 256
     return Array(allFloats[start..<(start + 256)])
   }
 
@@ -381,7 +392,10 @@ public final class CoreAIKokoroBackend: SpeechBackend, @unchecked Sendable {
     for i in 0..<(bodyCount + 2) {
       validMask[i] = 1.0
     }
-    let refS = try loadVoiceRow(voice: voice, tokenCount: bodyCount)
+    guard let row = styleRow.index(for: bodyCount) else {
+      throw CoreAIBackendError.invalidOutput("Missing Kokoro style row for \(bodyCount) tokens")
+    }
+    let refS = try loadVoiceRow(voice: voice, index: row)
     let tPrepared = DispatchTime.now().uptimeNanoseconds
 
     // 1. Encoder
@@ -485,6 +499,12 @@ public final class CoreAIKokoroBackend: SpeechBackend, @unchecked Sendable {
 
     let metrics = CoreAIKokoroMetrics(
       voice: voice,
+      styleRow: row,
+      styleSHA256: refS.withUnsafeBytes {
+        SHA256.hash(data: Data($0)).map { String(format: "%02x", $0) }.joined()
+      },
+      tokenIDs: tokens,
+      tokenDurations: Array(durations.prefix(bodyCount + 2)),
       phonetics: phonetics,
       computePreference: preference.rawValue,
       decoderPreference: decoderPreference.rawValue,

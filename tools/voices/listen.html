@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>塔台试听 · Kokoro</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light;--ink:#152f34;--dim:#526768;--paper:#f3f3ed;--accent:#006d63;--line:#cbd6d1}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
+main{width:min(1020px,94vw);margin:4vh auto 8vh}header,nav,.bar,.end{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{justify-content:space-between;margin-bottom:20px}
+h1{font-size:28px;line-height:1.25;margin:.4em 0;font-weight:650;letter-spacing:.02em}
+small,.label{font:600 12px/1.6 ui-monospace,monospace;letter-spacing:.06em}
+p{margin:4px 0;color:var(--dim)}button,input,select{font:inherit;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px 13px;background:white;max-width:100%}
+button,select{cursor:pointer}button:hover,button:focus-visible{border-color:var(--accent);background:#e1eee7}
+button[aria-pressed=true],.primary{background:var(--accent);color:white;border-color:var(--accent)}
+.primary:hover,.primary:focus-visible{background:#034f49;color:white}
+#console{background:#153b3d;border-radius:15px;color:white;padding:25px;box-shadow:0 5px 20px #153b3d0c}
+#console p,#console small{color:#b9dad1}
+#console h2{margin:0 0 12px;font-size:30px}
+audio{width:100%;height:42px;margin-top:18px}
+label{display:inline-flex;align-items:center;gap:6px}input[type=checkbox]{accent-color:var(--accent);width:18px;height:18px}
+nav{justify-content:space-between;margin:22px 0 14px}
+#note{flex:1;min-width:180px}
+.list{display:grid;grid-template-columns:repeat(auto-fill,minmax(146px,1fr));gap:8px;max-height:36vh;overflow:auto;border-block:1px solid var(--line);padding:14px 1px}
+.list button{text-align:left;white-space:nowrap;font:600 14px/1.6 ui-monospace,monospace}
+.list button span{float:right;color:#bc6200}.list button[aria-pressed=true] span{color:#ffcc81}
+.end{justify-content:space-between;margin-top:18px}#info{min-height:26px}
+#favorite[aria-pressed=true]{background:#ffcd76;border-color:#ffcd76;color:#172d28}
+@media(max-width:560px){main{margin-top:2vh}.bar{gap:8px}#console{padding:17px}button{padding:8px 11px}h1{font-size:24px}.list{max-height:32vh}}
+</style>
+<main>
+<header>
+<div><small>ATC VOICE　/　KOKORO</small><h1>塔台双语试听</h1><p id="summary"></p></div>
+<div class="bar"><label><input type="checkbox" id="hidden">隐藏声线名</label><button id="export">导出试听记录</button></div>
+</header>
+<section id="console">
+<div class="bar" style="justify-content:space-between">
+<small id="count"></small><div class="bar"><button id="dry" aria-pressed="true">干声</button><button id="vhf" aria-pressed="false">VHF 电台</button></div></div>
+<h2 id="current"></h2>
+<div class="bar"><button id="zh">▶ 中文</button><button id="en">▶ 英文</button><button id="pair" class="primary">▶ 中英连听</button><button id="favorite" aria-pressed="false">☆ 收藏</button></div>
+<audio controls preload="none" id="audio"></audio>
+<p id="info" aria-live="polite">选择一种语言，或连听同一席位的两条广播。</p>
+</section>
+<nav>
+<div class="bar"><button id="prev">← 上一位</button><button id="next">下一位 →</button></div>
+<input id="note" type="text" placeholder="记下口音、数字、换声等听感" aria-label="当前声线听感">
+</nav>
+<div class="bar" style="margin-bottom:10px">
+<input type="search" id="search" placeholder="搜索声线或序号" aria-label="搜索">
+<select id="version" aria-label="版本"><option value="">所有版本</option><option value="v11">v1.1-zh</option><option value="v10">v1.0</option></select>
+<label><input type="checkbox" id="favOnly">仅收藏</label><span id="status"></span>
+</div>
+<div class="list" id="list" aria-label="可试听的声线"></div>
+<div class="end"><p id="tip"></p><p>开发样本仅供初选。请在关闭页面前导出记录。</p></div>
+</main>
+<script>
+const voices=/*AUDITION_DATA*/[];
+const el=id=>document.getElementById(id);
+const audio=el('audio');
+const votes=new Map(voices.map(v=>[v.code,{favorite:false,note:''}]));
+let active=voices[0], mode='dry', queued=false, playing=null;
+const label=v=>el('hidden').checked?'声线 '+v.code:v.voice;
+const title=v=>v.version==='v11'?'v1.1-zh':'v1.0';
+const filtered=()=>voices.filter(v=>(el('hidden').checked||!el('version').value||el('version').value===v.version)
+  && (!el('favOnly').checked||votes.get(v.code).favorite)
+  && (label(v)+' '+v.code).toLowerCase().includes(el('search').value.toLowerCase().trim()));
+function showList(){
+  const items=filtered();
+  el('list').replaceChildren();
+  el('status').textContent=items.length+' 位可选，共收藏 '+[...votes.values()].filter(v=>v.favorite).length+' 位';
+  for(const v of items){
+    const b=document.createElement('button');b.type='button';b.textContent=label(v);
+    b.setAttribute('aria-pressed',String(v===active));b.onclick=()=>select(v);
+    if(votes.get(v.code).favorite){const star=document.createElement('span');star.textContent='★';b.appendChild(star)}
+    el('list').appendChild(b);
+  }
+  if(!items.length) el('list').textContent='没有匹配的声线，请调整筛选条件。';
+}
+function stop(){
+  audio.pause();queued=false;playing=null;audio.removeAttribute('src');audio.load();
+  el('info').textContent='选择一种语言，或连听同一席位的两条广播。';
+}
+function select(v){
+  stop(); active=v;
+  el('count').textContent='NO. '+v.code+' / '+voices.length+(el('hidden').checked?'':'　　'+title(v));
+  el('current').textContent=label(v);
+  const mark=votes.get(v.code);
+  el('favorite').setAttribute('aria-pressed',String(mark.favorite));
+  el('favorite').textContent=mark.favorite?'★ 已收藏':'☆ 收藏';
+  el('note').value=mark.note;showList();
+}
+function move(step){
+  const group=filtered();if(!group.length)return;
+  const i=group.indexOf(active);select(group[i<0?0:(i+step+group.length)%group.length]);
+  el('list').querySelector('button[aria-pressed=true]')?.scrollIntoView({block:'nearest'});
+}
+async function play(lang,follow=false){
+  queued=follow;playing=lang;audio.src=active[lang][mode];
+  el('info').textContent=(lang==='zh'?'中文':'英文')+' · '+(mode==='dry'?'干声':'VHF 电台')+' · '+active[lang].sec.toFixed(2)+' 秒';
+  try{await audio.play()}catch(e){if(e.name!=='AbortError')el('info').textContent='无法播放，请确认试听目录和音频文件完整。'}
+}
+audio.onended=()=>{if(queued)play('en');else playing=null};
+el('zh').onclick=()=>play('zh');el('en').onclick=()=>play('en');el('pair').onclick=()=>play('zh',true);
+for(const k of ['dry','vhf'])el(k).onclick=()=>{
+  mode=k;for(const t of ['dry','vhf'])el(t).setAttribute('aria-pressed',String(mode===t));
+  if(playing)play(playing,queued);else stop()
+};
+el('favorite').onclick=()=>{
+  const mark=votes.get(active.code);mark.favorite=!mark.favorite;
+  el('favorite').setAttribute('aria-pressed',String(mark.favorite));
+  el('favorite').textContent=mark.favorite?'★ 已收藏':'☆ 收藏';showList();
+};
+el('note').oninput=()=>votes.get(active.code).note=el('note').value;
+el('prev').onclick=()=>move(-1);el('next').onclick=()=>move(1);
+el('search').oninput=showList;el('version').onchange=showList;el('favOnly').onchange=showList;
+el('hidden').onchange=()=>{el('search').value='';el('version').value='';el('version').disabled=el('hidden').checked;select(active)};
+el('export').onclick=()=>{
+  const data=voices.map(v=>({code:v.code,version:v.version,voice:v.voice,...votes.get(v.code)})).filter(v=>v.favorite||v.note);
+  const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
+  const link=document.createElement('a');link.href=url;link.download='kokoro-listening-notes.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),5000);
+};
+if(voices.length){
+  el('summary').textContent=voices.length+' 份预设 · 同文中英对照 · 24 kHz 单声道';
+  el('vhf').hidden=!voices[0].zh.vhf;
+  el('tip').textContent=voices[0].zh.vhf?'试听版已匹配有效语音响度。VHF 通带约 300–3000 Hz。':'原始合成干声，保留了不同预设的音量差异。';
+  select(voices.find(v=>v.voice==='zf_001')||voices[0]);
+}
+</script>
+</html>

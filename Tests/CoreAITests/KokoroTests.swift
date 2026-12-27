@@ -4,6 +4,38 @@ import XCTest
 @testable import BackendCoreAI
 
 final class KokoroTests: XCTestCase {
+  func testKokoroRowUsesUnpaddedScalarCountAndNeverClamps() {
+    XCTAssertNil(CoreAIKokoroStyleRow.official.index(for: 0))
+    XCTAssertEqual(CoreAIKokoroStyleRow.official.index(for: 1), 0)
+    XCTAssertEqual(CoreAIKokoroStyleRow.legacy.index(for: 1), 1)
+    XCTAssertEqual(CoreAIKokoroStyleRow.official.index(for: 510), 509)
+    XCTAssertNil(CoreAIKokoroStyleRow.legacy.index(for: 510))
+    XCTAssertNil(CoreAIKokoroStyleRow.official.index(for: 511))
+  }
+
+  func testKokoroMandarinVersionPreservesTonesAndUsesWordBoundaries() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let vocab = root.appendingPathComponent("vocab.json")
+    let symbols = Array("ㄅㄉ中4要1ㄎㄜ2ㄧ3/, .a").map(String.init)
+    let ids = Dictionary(uniqueKeysWithValues: symbols.enumerated().map { ($1, $0 + 1) })
+    try JSONEncoder().encode(ids).write(to: vocab)
+    for (file, data) in [
+      ("lexicon-zh.txt", "洞 ㄉ中4\n幺 要1\n可以 ㄎㄜ2ㄧ3\n坏 x"),
+      ("lexicon-us-en.txt", "one a"), ("lexicon-supplement.txt", "zero a"),
+    ] {
+      try data.write(to: root.appendingPathComponent(file), atomically: true, encoding: .utf8)
+    }
+    let g2p = try CoreAIKokoroPhonemizer(
+      vocabURL: vocab, lexicons: .local(root), pronunciation: .sandhi)
+    XCTAssertEqual(g2p.phonemize("洞幺，可以。"), "ㄉ中4/要1, ㄎㄜ2ㄧ3.")
+    XCTAssertEqual(g2p.phonemize("Zero One."), "a a .")
+    XCTAssertEqual(g2p.tokenize("洞幺").count, 6)
+    XCTAssertTrue(g2p.tokenize("洞坏").isEmpty)
+    XCTAssertTrue(g2p.tokenize("洞错").isEmpty)
+  }
+
   // A miniature local dictionary is sufficient to exercise the actual file parser.
   // No model, SDK runtime session, network access or downloaded lexicons are needed.
   private func makePhonemizer(

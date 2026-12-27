@@ -7,12 +7,16 @@ import VoiceBench
 
 /// The pinned model accepts precomputed IPA and materializes a single waveform.
 /// Its generateStream wrapper waits for the same waveform before yielding.
-final class MLXKokoroBackend: SpeechBackend, BenchmarkDiagnostics {
+package final class MLXKokoroBackend: SpeechBackend, BenchmarkDiagnostics {
   private struct Metrics: Encodable {
     let sampleID: String
     let voice: String
     var phonetics: KokoroPhonetics?
     var tokenCount: Int?
+    var styleRow: Int?
+    var styleSHA256: String?
+    var tokenIDs: [Int32]?
+    var tokenDurations: [Int32]?
     var frameCount: Int?
     var sampleCount: Int?
     var g2pMs: Double?
@@ -26,14 +30,39 @@ final class MLXKokoroBackend: SpeechBackend, BenchmarkDiagnostics {
   private let model: KokoroModel
   private let phonemizer: KokoroPhonemizer
   private let voice: String
+  private let voicesDir: URL
+  private let voices: [String]
   private let preset: MaterializedArray
+  private let styleRow: KokoroStyleRow
   private var lastMeasurement: Metrics?
-  let metadata: [String: String]
+  package let metadata: [String: String]
+
+  private static func loadVoice(
+    _ voice: String, in directory: URL, choices: [String], row: KokoroStyleRow
+  ) throws -> (preset: MaterializedArray, digest: String, dtype: String) {
+    guard choices.contains(voice) else {
+      throw MLXBackendError.unsupportedVoice(voice, supported: choices)
+    }
+    let data = try Data(contentsOf: directory.appendingPathComponent("\(voice).safetensors"))
+    guard let table = try MLX.loadArrays(data: data)["voice"],
+      table.shape == [510, 1, 256] || table.shape == [510, 256],
+      table.asArray(Float.self).allSatisfy(\.isFinite)
+    else {
+      throw MLXBackendError.invalidModelDirectory(
+        path: directory.path, reason: "invalid Kokoro voice table for \(voice)")
+    }
+    let values = table.asType(.float32).reshaped([510, 256])
+    // Pinned MLX indexes refAudio by token count. A prepended row gives
+    // indices 1...510 access to upstream rows 0...509, including the last.
+    let aligned = row == .official ? concatenated([values[0..<1], values], axis: 0) : values
+    return (aligned.materialized(), sha256Hex(data), String(describing: table.dtype))
+  }
 
   init(config: [String: String], lexicons: KokoroPhonemizer.Lexicons = .benchmark) async throws {
     let start = DispatchTime.now().uptimeNanoseconds
     let supported: Set<String> = [
-      "model", "model_path", "voice", "pronunciation", "cache_limit_mb", "speed",
+      "model", "model_path", "voice", "pronunciation", "cache_limit_mb", "speed", "style_row",
+      "voices_dir",
     ]
     for (key, value) in config where !supported.contains(key) || nonEmpty(value) == nil {
       throw MLXBackendError.invalidConfiguration("unknown or empty Kokoro option '\(key)'")
@@ -53,14 +82,14 @@ final class MLXKokoroBackend: SpeechBackend, BenchmarkDiagnostics {
     let path = config["model_path"] ?? ".local/demo-models/kokoro-82m-bf16"
     let source = try MLXModelSource(config: ["model_path": path], env: [:])
     let directory = source.directory
-    let voicesDir = directory.appendingPathComponent("voices")
+    let voicesDir = nonEmpty(config["voices_dir"]).map(expandPath)
+      ?? directory.appendingPathComponent("voices")
     let voices = try FileManager.default.contentsOfDirectory(atPath: voicesDir.path)
       .filter { $0.hasSuffix(".safetensors") }
       .map { String($0.dropLast(".safetensors".count)) }.sorted()
     let voice = config["voice"] ?? "zm_yunxi"
-    guard voices.contains(voice) else {
-      throw MLXBackendError.unsupportedVoice(voice, supported: voices)
-    }
+    self.voicesDir = voicesDir
+    self.voices = voices
 
     let configData = try Data(contentsOf: directory.appendingPathComponent("config.json"))
     guard let root = try JSONSerialization.jsonObject(with: configData) as? [String: Any],
@@ -89,18 +118,18 @@ final class MLXKokoroBackend: SpeechBackend, BenchmarkDiagnostics {
       throw MLXBackendError.invalidModelDirectory(
         path: directory.path, reason: "incomplete or incompatible Kokoro 82M v1 weights")
     }
-    let voiceData = try Data(contentsOf: voicesDir.appendingPathComponent("\(voice).safetensors"))
-    guard let table = try MLX.loadArrays(data: voiceData)["voice"],
-      table.shape == [510, 1, 256] || table.shape == [510, 256],
-      table.asArray(Float.self).allSatisfy(\.isFinite)
-    else {
-      throw MLXBackendError.invalidModelDirectory(
-        path: directory.path, reason: "invalid Kokoro voice table for \(voice)")
-    }
     self.voice = voice
-    self.preset = table.asType(.float32).reshaped([510, 256]).materialized()
+    guard let row = KokoroStyleRow(rawValue: config["style_row"] ?? "legacy") else {
+      throw MLXBackendError.invalidConfiguration("Kokoro style_row must be legacy|official")
+    }
+    self.styleRow = row
+    let selected = try Self.loadVoice(voice, in: voicesDir, choices: voices, row: row)
+    self.preset = selected.preset
+    let bundled = vocab["ㄅ"] != nil || FileManager.default.fileExists(
+      atPath: directory.appendingPathComponent("lexicon-zh.txt").path)
     self.phonemizer = try KokoroPhonemizer(
-      vocab: vocab.mapValues { Int32($0) }, lexicons: lexicons, pronunciation: pronunciation)
+      vocab: vocab.mapValues { Int32($0) }, lexicons: bundled ? .local(directory) : lexicons,
+      pronunciation: pronunciation)
     if cacheLimitMB > 0 { Memory.cacheLimit = cacheLimitMB * 1_048_576 }
     let model = try await KokoroModel.fromModelDirectory(directory, textProcessor: nil)
     model.speed = speed
@@ -124,8 +153,10 @@ final class MLXKokoroBackend: SpeechBackend, BenchmarkDiagnostics {
       "checkpoint_tensor_count": String(weights.count),
       "quantization": "unquantized",
       "voice": voice,
-      "voice_sha256": sha256Hex(voiceData),
-      "voice_dtype": String(describing: table.dtype),
+      "voices_dir": voicesDir.path,
+      "voice_sha256": selected.digest,
+      "style_row": row.rawValue,
+      "voice_dtype": selected.dtype,
       "voices_supported": voices.joined(separator: ","),
       "pronunciation": pronunciation.rawValue,
       "language": "zh-CN,en-US",
@@ -149,12 +180,18 @@ final class MLXKokoroBackend: SpeechBackend, BenchmarkDiagnostics {
     ]
   }
 
-  func encodeLastMeasurement() throws -> Data? {
+  package func encodeLastMeasurement() throws -> Data? {
     guard let lastMeasurement else { return nil }
     return try JSONEncoder().encode(lastMeasurement)
   }
 
-  func generate(_ request: Request, emit: @escaping @Sendable ([Float], Int) -> Void) async throws {
+  package func generate(_ request: Request, emit: @escaping @Sendable ([Float], Int) -> Void) async throws {
+    try await generate(request, voice: self.voice, emit: emit)
+  }
+
+  package func generate(
+    _ request: Request, voice: String, emit: @escaping @Sendable ([Float], Int) -> Void
+  ) async throws {
     lastMeasurement = Metrics(sampleID: request.id, voice: voice)
     guard !request.stream else {
       throw MLXBackendError.invalidConfiguration("MLX Kokoro supports whole sentences only")
@@ -179,10 +216,18 @@ final class MLXKokoroBackend: SpeechBackend, BenchmarkDiagnostics {
     }
     lastMeasurement?.tokenCount = tokens.count
     lastMeasurement?.g2pMs = elapsedMs(since: start)
+    let preset = voice == self.voice
+      ? self.preset
+      : try Self.loadVoice(voice, in: voicesDir, choices: voices, row: styleRow).preset
     // The upstream loader clamps missing rows to the last style. Match Core AI's strict lookup.
-    guard tokens.count < preset.shape[0] else {
+    guard let row = styleRow.index(for: tokens.count), tokens.count < preset.shape[0] else {
       throw MLXBackendError.generationFailed(
         id: request.id, underlying: "missing Kokoro style row \(tokens.count) for \(voice)")
+    }
+    lastMeasurement?.styleRow = row
+    lastMeasurement?.tokenIDs = tokens
+    lastMeasurement?.styleSHA256 = preset[tokens.count].asArray(Float.self).withUnsafeBytes {
+      sha256Hex(Data($0))
     }
     let inferStart = DispatchTime.now().uptimeNanoseconds
     MLXRandom.seed(request.seed)
@@ -193,6 +238,7 @@ final class MLXKokoroBackend: SpeechBackend, BenchmarkDiagnostics {
     try Task.checkCancellation()
     let pcmStart = DispatchTime.now().uptimeNanoseconds
     let durations = result.durations.asArray(Int32.self)
+    lastMeasurement?.tokenDurations = durations
     guard result.phonemes == report.phonemes, durations.count == tokens.count + 2,
       durations.allSatisfy({ $0 > 0 })
     else {

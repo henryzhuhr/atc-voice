@@ -6,7 +6,7 @@
 | --- | --- |
 | 答案版本 | `answers-v1` |
 | 语料版本 | `corpus-v1`；`docs/corpus.md` sha256 `7cc40d19942692c96bbd5d642cc11cc8cbd72631c9f79c73df9f9ccc942138c1` |
-| 机读版 | [Resources/answers.v1.json](../Resources/answers.v1.json)（sha256 `4f674dc682ad5176edfe79007c69ac1dcfb25ce1c8da01028fba8f690ebd04b8`） |
+| 机读版 | [Resources/answers.v1.json](../Resources/answers.v1.json)（sha256 `e060c9a714c5a92de41a4aacaf0c569bfd102a403970f31fa2f12dc84f1578c0`） |
 | 语料机读版 | [Resources/corpus.v1.json](../Resources/corpus.v1.json)（sha256 `d04d6c8e7604d87cfd4f8fa5ad15604e49815ed9eb8c74387881146fc8835f97`） |
 | 状态 | `draft-pending-review`；`frozen: false`；顶层 `pending: true`；条目级 pending 见各条 |
 | 整理日期 | 2026-12-25 |

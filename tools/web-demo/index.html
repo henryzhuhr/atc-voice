@@ -467,6 +467,10 @@
         voiceSelect.value = spec.defaultVoice;
       }
       modelBadge.textContent = spec.badge;
+      const wholeOnly = spec.id === 'kokoro-v11-zh';
+      if (wholeOnly) modeSelect.value = 'whole';
+      else if (modeSelect.disabled) modeSelect.value = 'stream';
+      modeSelect.disabled = wholeOnly;
       styleField.style.display = spec.supportsStyle ? 'flex' : 'none';
       styleInput.placeholder = spec.stylePlaceholder || '';
       activeSampleRate = spec.sampleRate;

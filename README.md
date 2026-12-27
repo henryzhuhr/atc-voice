@@ -4,7 +4,8 @@
 
 **本机只保留 Kokoro v1.1-zh 和 Qwen3-TTS 0.6B CustomVoice 8-bit，每个系列一套 MLX 权重。** Kokoro 用于整句与多声线对照，Qwen3-TTS 用于流式播放。旧配置的成绩和录音保留作历史证据。当前没有配置通过动态起降许可的完整验收。iOS 仅做了设计审查。
 
-- [阶段结论与进度](docs/benchmark-results.md)列出各模型的配置、失败样本、ANE 收益和本机试听入口。
+- [本轮实测与当前进度](docs/benchmark-results.md#当前进度)区分两套现有模型的短测与首轮多模型成绩。GPU 连续两轮触发保护后，训练和推理已暂停。
+- [Kokoro 双语音色](docs/kokoro-voices.md#插值与冻结训练的比较)优先复听保留原节奏的插值。三种冻结方案均完成 50 步，尚未验证真人适配。[本机试听](docs/kokoro-voices.md#只用两套本地权重)可直接比较预设、拟合及电台效果，无需加载模型。
 - [后续实验顺序](docs/benchmark.md#恢复后的实验顺序)说明何时继续、先补哪组数据，以及如何按[验收标准](docs/benchmark.md#指标口径与筛选目标)决定是否接入游戏。
 - [玩家复诵、语义判停与全双工打断](docs/readback.md)是后续研究提案。先评估按键通话，再比较话术规则、Smart Turn 和 Jev 对误切与抢话的影响。
 - [复跑手册](tools/bench/README.md)提供构建和测量方法。[Core AI 移植记录](docs/coreai-migration.md)保留早期结果和试听工作台的启动方法。

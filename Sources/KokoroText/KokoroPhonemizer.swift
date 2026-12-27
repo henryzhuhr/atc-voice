@@ -1,5 +1,17 @@
 import Foundation
 
+/// Older benchmark runs used the token count as the row. Upstream Python
+/// selects one row earlier. Never let an out-of-range index silently clamp.
+public enum KokoroStyleRow: String, Sendable {
+  case legacy, official
+
+  public func index(for count: Int, rows: Int = 510) -> Int? {
+    guard count > 0 else { return nil }
+    let index = count - (self == .official ? 1 : 0)
+    return index < rows ? index : nil
+  }
+}
+
 /// The benchmark dictionaries include the project's existing "niner" supplement.
 /// Each subsequent experiment adds just the next set of pronunciation rules.
 public enum KokoroPronunciation: String, CaseIterable, Codable, Sendable {
@@ -36,6 +48,13 @@ public final class KokoroPhonemizer: Sendable {
         zh: URL(fileURLWithPath: KokoroPhonemizer.defaultZhLexicon),
         en: URL(fileURLWithPath: KokoroPhonemizer.defaultEnLexicon),
         supplement: URL(fileURLWithPath: KokoroPhonemizer.defaultSupplement))
+    }
+
+    public static func local(_ directory: URL) -> Self {
+      Self(
+        zh: directory.appendingPathComponent("lexicon-zh.txt"),
+        en: directory.appendingPathComponent("lexicon-us-en.txt"),
+        supplement: directory.appendingPathComponent("lexicon-supplement.txt"))
     }
   }
 
@@ -110,6 +129,8 @@ public final class KokoroPhonemizer: Sendable {
   }
 
   private func reading(_ ipa: String, for word: String) -> String {
+    // The v1.1 lexicon already carries lexical tones (1–5) from Misaki.
+    if vocab["ㄅ"] != nil { return ipa }
     guard pronunciation == .sandhi,
       !word.contains(where: Self.numberCharacters.contains)
     else { return ipa }
@@ -190,7 +211,19 @@ public final class KokoroPhonemizer: Sendable {
       }
       i += 1
     }
-    let phonemes = readings.joined(separator: " ")
+    var phonemes = readings.joined(separator: " ")
+    if vocab["ㄅ"] != nil && chineseNumbers {
+      // v1.1-zh uses slashes between lexical units and spaces after punctuation.
+      var result = ""
+      let punctuation = Set(",.!?:;\"()—…")
+      for item in readings {
+        if let previous = result.last, let first = item.first, !punctuation.contains(first) {
+          result += punctuation.contains(previous) ? " " : "/"
+        }
+        result += item
+      }
+      phonemes = result
+    }
     let missing = phonemes.unicodeScalars.map(String.init).filter { vocab[$0] == nil }
     return KokoroPhonetics(
       text: text, words: words, phonemes: phonemes, unknownWords: unknown,

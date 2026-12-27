@@ -2,6 +2,8 @@
 
 [实验设计与判定条件](../../docs/benchmark.md) · [语料](../../docs/corpus.md) · [试听与转写](../review/README.md)
 
+本机精简后，先看[仅用现有资源的操作](../../docs/kokoro-voices.md#只用两套本地权重)。本页保留历史对照组。恢复全部权重、转换图或运行原始候选矩阵会超出当前范围。
+
 从仓库根目录执行。运行器只用 Python 标准库，合成由本机 Release 版 Swift 程序完成。需要完整的本地依赖、模型、分词器和词典。缺少权重时先准备资源，计时期间不下载。当前仓库的 Swift 包还引用 `.local/coreml/argmax-oss-swift`，单独构建其他目标也要能解析该路径。
 
 ```bash

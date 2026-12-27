@@ -1,3 +1,4 @@
+import BackendMLX
 import Foundation
 
 // MARK: - Model Catalog
@@ -21,8 +22,17 @@ struct ModelSpec {
   let voices: [VoiceOption]
 
   var isDownloaded: Bool {
-    guard let localDir else { return true }
+    guard let localDir else { return false }
     let fm = FileManager.default
+    if id == "qwen3-0.6b" {
+      return ["config.json", "model.safetensors", "speech_tokenizer/model.safetensors"]
+        .allSatisfy { fm.fileExists(atPath: localDir + "/" + $0) }
+    }
+    if id == "kokoro-v11-zh" {
+      return voices.contains { $0.id == defaultVoice }
+        && ["config.json", "kokoro-v1_1-zh.safetensors", "lexicon-zh.txt", "lexicon-us-en.txt"]
+          .allSatisfy { fm.fileExists(atPath: localDir + "/" + $0) }
+    }
     if localDir.hasSuffix(".onnx") || localDir.hasSuffix(".aimodel") {
       return fm.fileExists(atPath: localDir)
     }
@@ -57,7 +67,22 @@ let qwen3Voices: [VoiceOption] = [
   VoiceOption(id: "Sohee", label: "Sohee · 韩语女声", lang: "auto"),
 ]
 
+private let kokoroZHPath = ".local/kokoro-voices/v11"
+private let kokoroZHVoices: [VoiceOption] = {
+  let files = (try? FileManager.default.contentsOfDirectory(atPath: kokoroZHPath + "/voices")) ?? []
+  return files.filter { $0.hasSuffix(".safetensors") }.sorted().map {
+    let id = String($0.dropLast(".safetensors".count))
+    return VoiceOption(id: id, label: id, lang: "auto")
+  }
+}()
+
 let modelCatalog: [ModelSpec] = [
+  ModelSpec(
+    id: "kokoro-v11-zh", name: "Kokoro 82M v1.1-zh (MLX)",
+    badge: "24 kHz · 整句合成 · \(kokoroZHVoices.count) 个预设",
+    repo: "hexgrad/Kokoro-82M-v1.1-zh", localDir: kokoroZHPath, sampleRate: 24000,
+    supportsStyle: false, stylePlaceholder: "", defaultVoice: "zf_001", voices: kokoroZHVoices
+  ),
   ModelSpec(
     id: "kokoro-onnx",
     name: "Kokoro 82M (ONNX · 中文声调完整 · 极速)",
@@ -282,7 +307,7 @@ let modelCatalog: [ModelSpec] = [
     name: "Qwen3-TTS 0.6B (8-bit · Fast 流式对照)",
     badge: "24kHz · 极速流式对照",
     repo: "mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-8bit",
-    localDir: nil,
+    localDir: MLXBackendFactory.localQwenDirectory(),
     sampleRate: 24000,
     supportsStyle: true,
     stylePlaceholder: "0.6B 对风格指令响应较弱，例如：语速快、干练沉稳",

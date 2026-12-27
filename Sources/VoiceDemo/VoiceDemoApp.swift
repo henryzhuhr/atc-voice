@@ -6,8 +6,10 @@ import Foundation
 struct ServerOptions {
   var host: String = "127.0.0.1"
   var port: UInt16 = 8765
-  var model: String = "kokoro-82m"
-  var voice: String = "zm_yunxi"
+  var model: String = ["kokoro-v11-zh", "kokoro-82m", "qwen3-0.6b"].first {
+    findModel($0)?.isDownloaded == true
+  } ?? "kokoro-82m"
+  var voice: String = ""
   var streamingInterval: Double = 0.16
   var webRoot: String = "tools/web-demo"
   var warmup: Bool = false
@@ -165,7 +167,7 @@ struct VoiceDemoApp {
             [
               "activeModel": activeID,
               "sampleRate": sr,
-              "models": modelCatalog.map { $0.toJSON() },
+              "models": modelCatalog.filter(\.isDownloaded).map { $0.toJSON() },
             ])
 
         case ("POST", "/api/model/load"):
@@ -189,7 +191,10 @@ struct VoiceDemoApp {
                 "loadMs": res.loadMs,
               ])
           } catch {
-            sendJSON(fd: clientFD, status: "500 Internal Server Error", ["error": "\(error)"])
+            let error = error as NSError
+            let status = error.domain == "VoiceDemo" && error.code == 404
+              ? "404 Not Found" : "500 Internal Server Error"
+            sendJSON(fd: clientFD, status: status, ["error": error.localizedDescription])
           }
 
         case ("POST", "/api/tts/stream"):

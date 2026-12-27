@@ -65,6 +65,7 @@ final class StreamState: @unchecked Sendable {
 
 enum LoadedModel: @unchecked Sendable {
   case mlxFast(MLXSpeechBackend)
+  case kokoroMLX(MLXKokoroBackend)
   case generic(any SpeechGenerationModel, sampleRate: Int)
   case kokoroONNX(KokoroONNXWorker)
   case kokoroCoreAI(CoreAIKokoroBackend)
@@ -74,6 +75,8 @@ enum LoadedModel: @unchecked Sendable {
     switch self {
     case .mlxFast(let backend):
       return Int(backend.metadata["sample_rate"] ?? "24000") ?? 24000
+    case .kokoroMLX:
+      return 24000
     case .generic(_, let sr):
       return sr
     case .kokoroONNX(let worker):
@@ -111,6 +114,11 @@ actor GenerationCoordinator {
     if activeModelID == id, let loaded = activeModel {
       return (loaded.sampleRate, 0)
     }
+    guard spec.isDownloaded, let localPath = spec.localDir else {
+      throw NSError(domain: "VoiceDemo", code: 404, userInfo: [
+        NSLocalizedDescriptionKey: "本机未安装 \(spec.id)，工作台只使用已有权重。"
+      ])
+    }
 
     // Cancel any in-flight generation before releasing the active model.
     if let prev = activeTask {
@@ -131,6 +139,14 @@ actor GenerationCoordinator {
 
     let loaded: LoadedModel
     switch spec.id {
+    case "kokoro-v11-zh":
+      guard let backend = try await MLXBackendFactory.make([
+        "model": "kokoro", "model_path": localPath, "voice": voice, "style_row": "official",
+        "pronunciation": "sandhi", "cache_limit_mb": "64",
+      ]) as? MLXKokoroBackend else {
+        throw NSError(domain: "VoiceDemo", code: 500)
+      }
+      loaded = .kokoroMLX(backend)
     case "kokoro-coreai":
       let backend = try await CoreAIKokoroBackend(preference: .cpu, pronunciation: .atc)
       loaded = .kokoroCoreAI(backend)
@@ -149,7 +165,7 @@ actor GenerationCoordinator {
 
     case "qwen3-0.6b":
       let backend = try await MLXBackendFactory.make([
-        "voice": voice,
+        "voice": voice, "model_path": localPath, "engine": "fast", "cache_limit_mb": "64",
         "streaming_interval": String(streamingInterval),
       ])
       guard let mlx = backend as? MLXSpeechBackend else {
@@ -182,14 +198,6 @@ actor GenerationCoordinator {
       }
 
     default:
-      guard spec.isDownloaded, let localPath = spec.localDir else {
-        throw NSError(
-          domain: "VoiceDemo", code: 404,
-          userInfo: [
-            NSLocalizedDescriptionKey:
-              "模型 '\(spec.id)' 尚未下载到本地（\(spec.localDir ?? spec.repo)），禁止启动时临时联网下载。"
-          ])
-      }
       let tp: TextProcessor? = (spec.id == "kokoro-82m") ? KokoroLexiconTextProcessor.shared : nil
       let m: any SpeechGenerationModel
       if spec.id == "omnivoice" {
@@ -267,6 +275,9 @@ actor GenerationCoordinator {
       try? await backend.generate(req, speakerOverride: voice, instructionOverride: nil) { _, _ in }
     case .kokoroCoreAI(let backend):
       _ = try? await backend.synthesize(text: "收到。", voice: "zm_yunxi")
+    case .kokoroMLX(let backend):
+      let req = Request(id: "warmup", lang: "zh-CN", text: "收到。", seed: 42, stream: false)
+      try? await backend.generate(req, voice: voice) { _, _ in }
     case .kokoroONNX, .cosyVoiceCoreAI, .generic:
       break
     }
@@ -283,17 +294,17 @@ actor GenerationCoordinator {
     stream: Bool,
     seed: UInt64
   ) async {
+    let targetID = (modelID?.isEmpty == false ? modelID! : activeModelID)
+    guard let spec = findModel(targetID), spec.isDownloaded else {
+      sendJSON(fd: fd, status: "404 Not Found", ["error": "model unavailable: \(targetID)"])
+      return
+    }
+
     // Preempt any previous in-flight generation cleanly.
     if let prev = activeTask {
       prev.cancel()
       await prev.value
       activeTask = nil
-    }
-
-    let targetID = (modelID?.isEmpty == false ? modelID! : activeModelID)
-    guard let spec = findModel(targetID) else {
-      sendJSON(fd: fd, status: "400 Bad Request", ["error": "unknown model: \(targetID)"])
-      return
     }
 
     if activeModelID != targetID || activeModel == nil {
@@ -336,7 +347,7 @@ actor GenerationCoordinator {
         "X-Model: \(spec.id)",
         "X-Lang: \(lang)",
         "X-Voice: \(effectiveVoice)",
-        "X-Stream: \(stream ? "true" : "false")",
+        "X-Stream: \(stream && spec.id != "kokoro-v11-zh" ? "true" : "false")",
         "Connection: close",
         "",
         "",
@@ -351,6 +362,17 @@ actor GenerationCoordinator {
 
       do {
         switch loaded {
+        case .kokoroMLX(let backend):
+          let req = Request(id: reqID, lang: lang, text: text, seed: seed, stream: false)
+          try await backend.generate(req, voice: effectiveVoice) { samples, _ in
+            guard !state.isAborted, !samples.isEmpty else { return }
+            let ms = Double(DispatchTime.now().uptimeNanoseconds &- start) / 1_000_000.0
+            guard writeChunk(fd: fd, samples: samples) else {
+              state.markAborted()
+              return
+            }
+            state.recordChunk(samples: samples.count, elapsedMs: ms)
+          }
         case .mlxFast(let backend):
           let req = Request(id: reqID, lang: lang, text: text, seed: seed, stream: stream)
           try await backend.generate(

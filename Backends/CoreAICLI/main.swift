@@ -15,6 +15,7 @@ struct CoreAICLI {
           voice-bench-coreai --config <BenchmarkConfig.json> [--warmup-ids Z1,E1,Z4] [--rounds 5]
             One local backend per process. See tools/bench/compare.py for configuration examples.
           voice-bench-coreai --probe
+          voice-bench-coreai --kokoro-scan <assets-dir> <requests.json> <new-output-dir>
           voice-bench-coreai --inspect <model.aimodel> [--compute auto|cpu|gpu|neuralEngine]
           voice-bench-coreai --smoke <model.aimodel> [--compute auto|cpu|gpu|neuralEngine] [--runs 5]
           voice-bench-coreai --kokoro-bench [--compute auto|cpu|gpu|neuralEngine] [--runs 5] [--out-dir <dir>]
@@ -29,6 +30,16 @@ struct CoreAICLI {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
 
+    if args.first == "--kokoro-scan" {
+      do {
+        guard args.count == 4 else { throw CorpusError.message("Expected assets, requests and output") }
+        try await scanKokoro(args[1], args[2], args[3])
+      } catch {
+        fputs("scan failed: \(error)\n", stderr)
+        exit(1)
+      }
+      return
+    }
     if args.contains("--config") {
       do {
         try await runCampaign(args)
@@ -470,6 +481,67 @@ struct CoreAICLI {
   }
 }
 
+/// For input inspection, screening and A/B/A reload checks. The ordinary
+/// benchmark remains the only source of end-to-end performance numbers.
+private func scanKokoro(_ assets: String, _ requests: String, _ output: String) async throws {
+  struct Item: Decodable {
+    let id: String
+    let text: String
+    let lang: String
+    let voice: String?
+    let speed: Float?
+  }
+  let inputs = try JSONDecoder().decode(
+    [Item].self, from: Data(contentsOf: URL(fileURLWithPath: requests)))
+  guard !inputs.isEmpty, Set(inputs.map(\.id)).count == inputs.count,
+    inputs.allSatisfy({ item in
+      !item.id.isEmpty && item.id.allSatisfy { $0.isLetter || $0.isNumber || "_-".contains($0) }
+        && ["zh-CN", "en-US"].contains(item.lang)
+    })
+  else { throw CorpusError.message("Invalid scan items") }
+  let root = URL(fileURLWithPath: assets, isDirectory: true)
+  let dir = URL(fileURLWithPath: output, isDirectory: true)
+  try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+  let vocab = root.appendingPathComponent("kokoro_vocab.json")
+  let g2p = try CoreAIKokoroPhonemizer(
+    vocabURL: vocab, lexicons: .local(root), pronunciation: .sandhi)
+  var backend: CoreAIKokoroBackend?
+  if inputs.contains(where: { $0.voice != nil }) {
+    backend = try await CoreAIKokoroBackend(
+      encoderPath: root.appendingPathComponent("kokoro_encoder.aimodel").path,
+      decoderPath: root.appendingPathComponent("kokoro_decoder.aimodel").path,
+      voicesDir: root.appendingPathComponent("kokoro_voices").path, vocabURL: vocab,
+      lexicons: .local(root), styleRow: .official, preference: .cpu, pronunciation: .sandhi,
+      segmentation: .whole, trimSilence: false)
+  }
+  let encoder = JSONEncoder()
+  encoder.outputFormatting = [.sortedKeys]
+  var failures = 0
+  for item in inputs {
+    let base = dir.appendingPathComponent(item.id)
+    do {
+      if let voice = item.voice, let backend {
+        let (pcm, metrics) = try await backend.synthesize(
+          text: item.text, voice: voice, speed: item.speed ?? 1, language: item.lang)
+        try writePCM16WAV(samples: pcm, sampleRate: 24000, to: base.appendingPathExtension("wav"))
+        try encoder.encode(metrics).write(to: base.appendingPathExtension("json"), options: .atomic)
+      } else {
+        let report = g2p.analyze(item.text, language: item.lang)
+        try encoder.encode(report).write(to: base.appendingPathExtension("json"), options: .atomic)
+        if !report.unknownWords.isEmpty || !report.unknownPhonemes.isEmpty {
+          throw CorpusError.message("Unknown words or phones for \(item.id)")
+        }
+      }
+    } catch {
+      failures += 1
+      try String(describing: error).write(
+        to: base.appendingPathExtension("error"), atomically: true, encoding: .utf8)
+    }
+  }
+  print("Scanned \(inputs.count) items with \(failures) failures")
+  if failures > 0 { throw CorpusError.message("Inspect .error files") }
+}
+
 private func writePCM16WAV(samples: [Float], sampleRate: Int, to url: URL) throws {
   var data = Data()
   let numChannels: UInt16 = 1
@@ -547,15 +619,23 @@ private func makeCoreAI(_ p: [String: String], stream: Bool) async throws -> Mea
   case "kokoro":
     try check([
       "decoder", "encoder_path", "decoder_path", "segmentation", "pronunciation",
-      "trim", "padding", "speed",
+      "trim", "padding", "speed", "assets_dir", "style_row",
     ])
     guard let segmentation = CoreAIKokoroSegmentation(rawValue: p["segmentation"] ?? "automatic"),
       let phonetics = CoreAIKokoroPronunciation(rawValue: p["pronunciation"] ?? "atc"),
       !stream || segmentation != .whole
     else { throw CorpusError.message("Invalid Kokoro pronunciation or segmentation for mode") }
+    let root = p["assets_dir"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+    guard root == nil || (p["encoder_path"] == nil && p["decoder_path"] == nil),
+      let row = CoreAIKokoroStyleRow(rawValue: p["style_row"] ?? "legacy")
+    else { throw CorpusError.message("Use a single Kokoro asset directory and legacy|official style_row") }
+    let base = root ?? URL(fileURLWithPath: ".local/coreai")
     engine = try await CoreAIKokoroBackend(
-      encoderPath: p["encoder_path"] ?? ".local/coreai/kokoro_encoder.aimodel",
-      decoderPath: p["decoder_path"] ?? ".local/coreai/kokoro_decoder.aimodel",
+      encoderPath: p["encoder_path"] ?? base.appendingPathComponent("kokoro_encoder.aimodel").path,
+      decoderPath: p["decoder_path"] ?? base.appendingPathComponent("kokoro_decoder.aimodel").path,
+      voicesDir: base.appendingPathComponent("kokoro_voices").path,
+      vocabURL: base.appendingPathComponent("kokoro_vocab.json"),
+      lexicons: root.map { .local($0) } ?? .benchmark, styleRow: row,
       preference: device, decoderPreference: preference("decoder"), voice: voice,
       pronunciation: phonetics, segmentation: segmentation, trimSilence: read("trim", true),
       decoderPadding: read("padding", 0), requestSpeed: read("speed", 1))
