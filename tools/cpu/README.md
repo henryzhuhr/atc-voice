@@ -6,17 +6,15 @@
 - [`lexicon-supplement.txt`](lexicon-supplement.txt)：一行补充 lexicon（`niner n ˈ I n ə ɹ`）。**不是模型资产自带**；用于消除随包 lexicon 缺少 `niner` 导致的 OOV 跳过，需人工听辨确认读音。
 - [`probe_repeatability.py`](probe_repeatability.py)：辅助探针，记录 Kokoro CPU 输出跨进程/连续调用的非确定性（不参与六句预筛统计）。
 
-## 环境与安装（实际执行）
+## 复跑历史 CPU 预筛
+
+从仓库根目录执行，按[环境准备](../voices/SETUP.md)使用 uv。以下命令会额外获取历史 v1.0 int8 权重。只复跑当前双模型流程时跳过本页。
 
 ```sh
-cd /Users/henryzhuhr/project/atc-voice
+uv sync --locked --extra cpu
+# 历史预筛环境：sherpa-onnx 2.0.4 / sherpa-onnx-core 2.0.4（ONNX Runtime 1.28.2）/ numpy 2.5.5；Python 3.12.13
 
-# 项目内 venv；不装全局依赖
-UV_CACHE_DIR="$PWD/.local/cpu/uv" uv pip install --python .local/cpu/.venv/bin/python sherpa-onnx
-UV_CACHE_DIR="$PWD/.local/cpu/uv" uv pip install --python .local/cpu/.venv/bin/python numpy
-# 已安装：sherpa-onnx 2.0.4 / sherpa-onnx-core 2.0.4（ONNX Runtime 1.28.2）/ numpy 2.5.5；Python 3.12.13
-
-# 模型（已下载并校验；与 .local/cpu/releases.json 的资产清单一致）
+# 下载后先与下方原始摘要比对，一致后再解压
 mkdir -p .local/cpu/downloads .local/cpu/models
 curl -L --fail --retry 3 -o .local/cpu/downloads/kokoro-int8-multi-lang-v1_0.tar.bz2 \
   'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_0.tar.bz2'
@@ -25,7 +23,7 @@ shasum -a 256 .local/cpu/downloads/kokoro-int8-multi-lang-v1_0.tar.bz2
 tar -xjf .local/cpu/downloads/kokoro-int8-multi-lang-v1_0.tar.bz2 -C .local/cpu/models
 ```
 
-环境详情与模型文件哈希见 [`results/screen/cpu/environment.txt`](../../results/screen/cpu/environment.txt)。
+原机的 `results/screen/cpu/environment.txt` 不随仓库分发。复跑时用下方每轮的 `config.json` 核对运行环境、词典和权重摘要。
 
 ## 用法
 
@@ -33,15 +31,15 @@ tar -xjf .local/cpu/downloads/kokoro-int8-multi-lang-v1_0.tar.bz2 -C .local/cpu/
 
 ```sh
 # 单线程六句，stock lexicon
-.local/cpu/.venv/bin/python tools/cpu/prescreen.py \
+uv run --extra cpu python tools/cpu/prescreen.py \
   --run-id 20261224T171758Z-kokoro-t1-stock --num-threads 1
 
 # 四线程对照
-.local/cpu/.venv/bin/python tools/cpu/prescreen.py \
+uv run --extra cpu python tools/cpu/prescreen.py \
   --run-id 20261224T171817Z-kokoro-t4-stock --num-threads 4
 
 # 追加一行补充 niner 词条
-.local/cpu/.venv/bin/python tools/cpu/prescreen.py \
+uv run --extra cpu python tools/cpu/prescreen.py \
   --run-id 20261224T171834Z-kokoro-t1-supp --num-threads 1 \
   --extra-lexicon tools/cpu/lexicon-supplement.txt
 ```
@@ -78,7 +76,12 @@ tar -xjf .local/cpu/downloads/kokoro-int8-multi-lang-v1_0.tar.bz2 -C .local/cpu/
 | `lexicon-supplement.txt` | 仅 `--extra-lexicon` 时：补充 lexicon 的 run 内副本 |
 | `README.md` | 自动生成的 run 报告（配置、逐句表、OOV/同声线/限制、复跑命令） |
 
-实际四次 run 的汇总与逐句表见 [`results/screen/cpu/README.md`](../../results/screen/cpu/README.md)。
+历史预筛固定同一声线，排除一次预热。下表为六句墙钟总和除以音频总时长。原始逐句表仅保存在实验设备，复跑时查看每轮的 `results.csv`。
+
+| 词典 | 单线程 RTF | 四线程 RTF | 完整性检查 |
+| --- | ---: | ---: | --- |
+| 随包 | 0.765 | 0.674 | E1、E4 跳过 Niner |
+| 补充 niner | 0.752 | 0.672 | 六句均无词表报警，读音待听辨 |
 
 退出码：`0` = 所有请求句均生成且 WAV 机器校验通过（可仍有 OOV → 看 `text_complete`）；`3` = 有句失败；`2` = 配置/加载等启动错误。
 
@@ -87,17 +90,17 @@ tar -xjf .local/cpu/downloads/kokoro-int8-multi-lang-v1_0.tar.bz2 -C .local/cpu/
 - **Python/CPU 预筛，不是 Swift 正式计时，也不是正式成绩。** 逐句 `wall_ms` 只包住一次 `tts.generate(text, gen_config)`；`audio_s = samples/sample_rate`；`rtf = wall_s/audio_s`（越低越快）；不含模型加载/预热/写 WAV。`load_ms` 另记。每配置先预热 1 次（`塔台，你好。`）→ 六句是暖态，不是冷启动。
 - **未做听辨、未做 ASR**。`text_complete=true` 只表示 sherpa-onnx 未报 OOV/unknown-token；`status=ok` 只表示生成成功且 WAV header/PCM 校验通过。生成 WAV 不是“通过”。
 - **OOV**：sherpa-onnx v2.0.4 的 Kokoro 用 lexicon-only G2P；`data_dir` / `lang` 弃用忽略，OOV 词直接跳过并打印 `OOV word skipped: '<word>'`。随包 lexicon 无 `niner`，所以 stock run 的 E1/E4 文本不完整。`lexicon-supplement.txt` 补一行可消除该警告，但词条是手写的、非模型自带，必须听辨验证。
-- **输出非确定性**：模型 ONNX 图内有 `RandomNormalLike` / `RandomUniformLike` 源噪声，API 无 seed；同输入跨进程/连续调用样本数与哈希均不同（见 [`results/screen/cpu/repeatability-probe.md`](../../results/screen/cpu/repeatability-probe.md)）。`wav_sha256` 仅作本次产物校验；线程对照与复跑不能假定逐位一致。
+- **输出非确定性**：模型 ONNX 图内有 `RandomNormalLike` / `RandomUniformLike` 源噪声，API 无 seed；同输入跨进程/连续调用样本数与哈希均不同（见下方复现性探针）。`wav_sha256` 仅作本次产物校验；线程对照与复跑不能假定逐位一致。
 - **同声线**：固定 `sid=52`（`zm_yunyang`）用于中英六句，结构上同声线；听感上跨语种是否一致未验证。speaker 表来自官方文档 / 模型元数据（54 人）；`tts.lang` 元数据为 `en-us`，但模型是 multi-lang，语种由 lexicon 决定。
 
 ## 复现性探针（辅助）
 
 ```sh
 # 每次 fresh process 运行一次；对照 results/screen/cpu/repeatability-probe.md
-.local/cpu/.venv/bin/python tools/cpu/probe_repeatability.py once
-.local/cpu/.venv/bin/python tools/cpu/probe_repeatability.py warm
-.local/cpu/.venv/bin/python tools/cpu/probe_repeatability.py twice
-.local/cpu/.venv/bin/python tools/cpu/probe_repeatability.py warm_twice
+uv run --extra cpu python tools/cpu/probe_repeatability.py once
+uv run --extra cpu python tools/cpu/probe_repeatability.py warm
+uv run --extra cpu python tools/cpu/probe_repeatability.py twice
+uv run --extra cpu python tools/cpu/probe_repeatability.py warm_twice
 ```
 
 该探针只打印（样本数，float32 样本 SHA256 前 16 位），不写 WAV；用来验证“同输入输出不逐位一致”。不属于六句预筛本体。

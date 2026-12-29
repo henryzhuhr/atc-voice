@@ -1,6 +1,6 @@
 """Compare exact-length, original bucketed and masked Kokoro encoders on one CPU thread.
 
-Run .local/coreai/.venv/bin/python tools/coreai/kokoro_padding.py from the repo root.
+Run uv run --extra coreai python tools/coreai/kokoro_padding.py from the repo root.
 Use --output to save per-token predictions, including both boundary tokens.
 """
 import argparse

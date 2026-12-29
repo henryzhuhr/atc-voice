@@ -2,10 +2,10 @@
 
 ## 从多次 VoiceBench 运行生成复核包
 
-在仓库根目录使用现有 MLX Python 环境。以下示例读取两次历史运行。不加 `--asr` 只做听辨准备，**测量结束后**才能启用识别。每次选择新的输出目录，以免覆盖已填的听辨表。
+从仓库根目录按[环境准备](../voices/SETUP.md)启用 review 依赖。以下示例读取两次历史运行。不加 `--asr` 只做听辨准备，**测量结束后**才能启用识别。每次选择新的输出目录，以免覆盖已填的听辨表。
 
 ```bash
-.local/mlx/venv/bin/python tools/review/review_runs.py \
+uv run --extra review python tools/review/review_runs.py \
   --csv results/runs/mlx-swift-06b-vivian-formal/sentences.csv \
         results/runs/mlx-swift-06b-vivian-alternating/sentences.csv \
   --out results/three-models/quality/example --asr --kit review
@@ -27,14 +27,14 @@
 
 `--asr` 与副本数量无关。脚本逐条读取成功的原始干声，用本地固定版本 Qwen3-ASR-0.6B-8bit，温度 0，只传入语种。先校验权重，离线加载，不下载。转写缓存在输出目录同级的 `asr-cache/`，按识别器、前处理文件、运行时、解码参数、语言和 WAV 的 SHA-256 区分。相同内容可复用成功转写，每条尝试独立对照答案。分段有置信信息时原样保留，缺失时不估算。字段检查覆盖呼号、前导零、跑道、频率与台站、高度、转向与航向、滑行道、风、数字和动作顺序。答案仍待审校。**报警和未报警都不能代替人工听辨。**
 
-退出码 2 表示输入、合成、音频、转写、参考或制包有缺口，先看 `summary.json` 和逐条记录。单纯字段报警不改变退出码。运行 `.local/mlx/venv/bin/python -m unittest discover -s tools/review -v` 可在不加载识别模型的情况下验证流程。
+退出码 2 表示输入、合成、音频、转写、参考或制包有缺口，先看 `summary.json` 和逐条记录。单纯字段报警不改变退出码。运行 `uv run --extra review python -m unittest discover -s tools/review -v` 可在不加载识别模型的情况下验证流程。
 
 ## 离线盲听页
 
 用 Python 3 标准库为已有的 `listener/` 生成 `index.html`。把示例目录换成实际的听辨目录。
 
 ```bash
-python3 tools/review/listening_page.py results/three-models/quality/example/listener
+uv run python tools/review/listening_page.py results/three-models/quality/example/listener
 ```
 
 把完整的 `listener/` 交给听者，双击其中的 `index.html`。页面内嵌匿名编号与组序，使用相对路径播放本地 WAV，无需服务器、联网或安装依赖。浏览器需要允许本地 JavaScript、媒体播放与文件下载。默认直接使用干声和 VHF 副本。若需句尾留白，生成时加 `--listen-pad`，脚本会在 `listener/listen-pad/` 另存多 0.5 秒尾静音的试听副本。两种方式都保留原 WAV、CSV 和测量记录。
@@ -43,7 +43,7 @@ python3 tools/review/listening_page.py results/three-models/quality/example/list
 
 **刷新或关闭前请导出并确认保存。** 填写内容仅保存在当前页面，重新打开不会恢复记录，已有听写内容也不会嵌入生成的页面。
 
-可用 `python3 -B -m unittest discover -s tools/review -p test_listening_page.py -v` 验证。若本机已有 Node.js，测试还会模拟播放和 CSV 导出，无需启动浏览器。
+可用 `uv run python -B -m unittest discover -s tools/review -p test_listening_page.py -v` 验证。若本机已有 Node.js，测试还会模拟播放和 CSV 导出，无需启动浏览器。
 
 ## 复算已有盲听包
 
@@ -51,19 +51,19 @@ python3 tools/review/listening_page.py results/three-models/quality/example/list
 
 ```bash
 # 干声 24 条，主筛查（Qwen3-ASR-0.6B-8bit）
-.local/mlx/venv/bin/python tools/review/asr_screen.py
+uv run --extra review python tools/review/asr_screen.py
 
 # 可选：VHF 副本
-.local/mlx/venv/bin/python tools/review/asr_screen.py \
+uv run --extra review python tools/review/asr_screen.py \
   --audio-variant vhf --out-dir results/review/asr/vhf
 
 # Whisper large-v3-turbo 独立对照（不改变主筛查计数）
-.local/mlx/venv/bin/python tools/review/asr_screen.py \
+uv run --extra review python tools/review/asr_screen.py \
   --model .local/mlx/models/whisper-large-v3-turbo \
   --out-dir results/review/asr/whisper_large_v3_turbo_crosscheck \
   --zh-initial-prompt '以下是简体中文的空中交通管制通话。'
 ```
 
-结果与完整边界说明见 [`results/review/asr/README.md`](../../results/review/asr/README.md)。`--reuse-transcripts results/review/asr/transcripts.json` 可在不重跑 ASR 的情况下复算规则比对。
+历史干声筛查共 24 条，全部完成转写，10 条触发字段报警，14 条未报警。参考答案当时尚未冻结，VHF 副本另计。原始报告不随仓库分发。复跑后在输出目录核对 `README.md`、`field_comparison.csv` 和 `human_review_queue.csv`。保留转写时，使用 `--reuse-transcripts results/review/asr/transcripts.json` 可在不重跑 ASR 的情况下复算规则比对。
 
 **重要边界：** 这只是计时结束后的离线 ASR 报警筛查，不能替代人工听辨。ASR 未报警 ≠ 正确；ASR 报警 ≠ TTS 错读；未做人工听辨，不得判定通过；所有样本结论一律待人工复核。模型、revision、权重 SHA-256、下载与归一化规则均记录在报告的 README 和 JSON 中。

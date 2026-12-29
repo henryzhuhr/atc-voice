@@ -1,4 +1,4 @@
-"""Run with .local/coreai/.venv/bin/python tools/coreai/test_qwen3_decoder.py.
+"""Run with uv run --extra coreai python tools/coreai/test_qwen3_decoder.py.
 
 Check speech decoder weight mapping using only small synthetic tensors.
 """

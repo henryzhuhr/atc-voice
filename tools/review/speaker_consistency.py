@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare VoiceBench short-phrase timbre offline, after timed runs.
 
-Run from the repository root using .local/coreai/.venv/bin/python.
+Run from the repository root using uv run --extra coreai python.
 Pass --reference only for runs using the same authorized reference WAV.
 Only the aggregate cosines and sample provenance leave memory.
 """

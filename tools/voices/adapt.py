@@ -2,7 +2,6 @@
 import argparse
 import hashlib
 import json
-import random
 import time
 
 import numpy as np
@@ -13,6 +12,7 @@ from assets import LOCAL, RESULTS, check, digest, read_table
 from blend import interpolate
 from corpus import save
 from features import Spectrum, fingerprint, g2p
+from fit_state import arrays, check_replay, resume_progress, save_progress, schedule
 from native import expand, resolve, sha
 from reference import Exact
 from scan import prompts, verify
@@ -21,6 +21,54 @@ ROOT = LOCAL / "v11"
 DEV = tuple(f"{lang}{i}" for lang in "ZE" for i in range(1, 6))
 CANDIDATES = ("zf_001", "zf_008", "zm_010", "zm_014")
 SEEDS = (20261227, 1931, 7149)
+
+
+def enable_recompute(decoder):
+    """Only wrap trainable forwards on this instance, leaving the export graph untouched."""
+    from torch.utils.checkpoint import checkpoint
+
+    def wrap(forward):
+        def evaluate(x, style, mask):
+            if not torch.is_grad_enabled() or not (x.requires_grad or style.requires_grad):
+                return forward(x, style, mask)
+            return checkpoint(forward, x, style, mask, use_reentrant=False, preserve_rng_state=False)
+        return evaluate
+
+    for block in (*decoder.generator.noise_res, *decoder.generator.resblocks):
+        block.forward = wrap(block.forward)
+
+
+def configure_mps(mib):
+    if not torch.backends.mps.is_available():
+        raise RuntimeError("MPS unavailable")
+    if not 0 < mib <= 3150:
+        raise ValueError("MPS budget must be between 1 and 3150 MiB")
+    fraction = mib * 2**20 / torch.mps.recommended_max_memory()
+    torch.mps.set_per_process_memory_fraction(min(1., fraction))
+
+
+def mps_pause(module, args):
+    from guard import gpu_busy
+    torch.mps.synchronize()
+    if torch.mps.driver_allocated_memory() > 1450 * 2**20:
+        torch.mps.empty_cache()
+    time.sleep(1.1)
+    for _ in range(8):
+        if 0 <= gpu_busy() < 30:
+            return
+        time.sleep(.3)
+    raise RuntimeError("GPU did not return to idle between utterances")
+
+
+def optimizer_arrays(opt, x, step):
+    state = opt.state[x]
+    if int(state["step"].item()) != step:
+        raise ValueError("Adam step mismatch")
+    values = {k: state[k].detach().cpu().numpy() for k in ("exp_avg", "exp_avg_sq")}
+    values["vector"] = x.detach().cpu().numpy()
+    if any(not np.isfinite(v).all() for v in values.values()):
+        raise FloatingPointError(f"Invalid optimizer state at step {step}")
+    return values
 
 
 class Experiment:
@@ -32,6 +80,9 @@ class Experiment:
         self.target = target
         self.teacher = resolve(ROOT, target, self.manifest)
         self.net = Exact(ROOT, "v11").to(device)
+        enable_recompute(self.net.dec)
+        if device == "mps":
+            self.net.register_forward_pre_hook(mps_pause)
         self.spec = Spectrum().to(device)
         self.initial = fingerprint(self.net)
         self.fit = prompts("fit")
@@ -82,7 +133,7 @@ class Experiment:
         return dict(target=self.target, device=self.device, weights=self.manifest["weights"],
                     tensors=len(self.initial), state_sha=hashlib.sha256(body).hexdigest(),
                     torch=torch.__version__, metric="log-mel-80-moments-proxy", synthetic=True,
-                    dev=DEV, validation_each=4, teacher_sha=sha(self.teacher))
+                    dev=list(DEV), validation_each=4, teacher_sha=sha(self.teacher))
 
     def controls(self, out):
         scores = {}
@@ -115,9 +166,10 @@ class Experiment:
                     break
         return data, elapsed
 
-    def train(self, out, controls, mode, seconds, languages, seed, steps):
+    def train(self, out, controls, mode, seconds, languages, seed, steps, resume=None, replay=None):
         ref = json.loads((RESULTS / "adapt" / controls / "controls.json").read_bytes())
-        if any(ref[k] != v for k, v in self.audit().items() if k != "dev") or ref["dev"] != list(DEV):
+        audit = self.audit()
+        if any(ref[k] != v for k, v in audit.items()):
             raise ValueError("Control run has different settings")
         base = ref["order"][0]
         table = resolve(ROOT, base, self.manifest)
@@ -128,24 +180,54 @@ class Experiment:
             initial = np.mean([table[len(row[0])-1] for row in shortest.values()], axis=0)
         else:
             initial = np.zeros(count, np.float32)
+        # Include actual inputs as well as IDs. An edited pronunciation or
+        # changed set of synthetic references must start a new experiment.
+        inputs = hashlib.sha256(json.dumps(self.dev_tokens).encode())
+        for t in self.val:
+            inputs.update(t.cpu().numpy().tobytes())
+        for tokens, target, dur, cont in data.values():
+            inputs.update(json.dumps(tokens).encode())
+            for t in (target, dur, cont):
+                inputs.update(t.cpu().numpy().tobytes())
+        settings = dict(**audit, mode=mode, seed=seed, lr=.0002, penalty=.01, duration_weight=.001,
+                        base=base, base_sha=sha(table), parameters=count, fit=list(data), seconds=elapsed,
+                        requested=seconds, languages=languages, inputs_sha=inputs.hexdigest(),
+                        initial_sha=sha(initial))
+        plan = list(schedule(data, seed, steps))
+        begin, elapsed_s, prefix, expected = 0, 0., b"", None
         x0 = torch.tensor(initial, device=self.device)
         x = torch.nn.Parameter(x0.clone())
-        opt = torch.optim.Adam([x], lr=.0002)
+        opt = torch.optim.Adam([x], lr=settings["lr"])
         if sum(p.numel() for g in opt.param_groups for p in g["params"]) != count:
             raise ValueError("Parameter count changed")
-        rng = random.Random(seed)
-        order = []
-        best_vector, best_step = initial.copy(), 0
-        best = self.score(expand(table, mode, initial))
-        history = [dict(step=0, **best)]
-        stale, start = 0, time.monotonic()
-        print(base, "seconds", elapsed, "initial", best, flush=True)
-        with (out / "training.jsonl").open("x") as log:
-            for step in range(1, steps+1):
-                if not order:
-                    order = list(data)
-                    rng.shuffle(order)
-                key = order.pop()
+        if resume:
+            source = out.parent / resume
+            compare = out.parent / replay if replay else None
+            prior, values, prefix, begin = resume_progress(source, settings, plan, compare)
+            if begin >= steps:
+                raise ValueError("--steps is a total budget and must exceed the checkpoint step")
+            if compare:
+                expected = arrays(compare / f"progress_{begin+10:03d}.npz", begin+10, count)
+            best_vector = values["best_vector"]
+            if sha(expand(table, mode, best_vector)) != prior["table_sha"]:
+                raise ValueError("Invalid best vector")
+            best_step, history, elapsed_s = prior["best_step"], prior["history"], prior["wall_s"]
+            with torch.no_grad():
+                x.copy_(torch.as_tensor(values["vector"], device=self.device))
+            opt.state[x] = dict(step=torch.tensor(float(begin)),
+                                exp_avg=torch.tensor(values["exp_avg"], device=self.device),
+                                exp_avg_sq=torch.tensor(values["exp_avg_sq"], device=self.device))
+        else:
+            best_vector, best_step = initial.copy(), 0
+            history = [dict(step=0, **self.score(expand(table, mode, initial)))]
+        best = {k: history[best_step//50][k] for k in ("zh", "en", "mean")}
+        stale = (begin - best_step)//50
+        start = time.monotonic()
+        print(base, "seconds", elapsed, "from step", begin, "best", best, flush=True)
+        with (out / "training.jsonl").open("xb") as log:
+            log.write(prefix)
+            for step in range(begin+1, steps+1):
+                key = plan[step-1]
                 tokens, target, dur, target_cont = data[key]
                 row = torch.as_tensor(table[len(tokens)-1], device=self.device)
                 style = x if mode == "shared" else row + F.pad(x, (0, 256-count))
@@ -153,7 +235,7 @@ class Experiment:
                 wav, _, cont = self.net(tokens, style, alignment=dur)
                 distance = 1 - torch.dot(self.spec(wav), target)
                 timing = F.smooth_l1_loss(cont, target_cont)
-                loss = distance + .01 * (x-x0).square().mean() + .001 * timing
+                loss = distance + settings["penalty"] * (x-x0).square().mean() + settings["duration_weight"] * timing
                 loss.backward()
                 grad = float(x.grad.norm())
                 if not np.isfinite([float(loss.detach()), grad]).all() or grad <= 0:
@@ -172,21 +254,30 @@ class Experiment:
                     else:
                         stale += 1
                     self.audit()
-                log.write(json.dumps(record) + "\n")
+                log.write((json.dumps(record) + "\n").encode())
                 log.flush()
+                if step % 10 == 0:
+                    values = optimizer_arrays(opt, x, step)
+                    if expected is not None:
+                        diff = check_replay(values, expected)
+                        save(out / "replay.json", dict(source=replay, from_step=begin,
+                                                       to_step=step, max_diff=diff))
+                        expected = None
+                    metadata = dict(settings=settings, source=resume, best_step=best_step, history=history,
+                                    table_sha=sha(expand(table, mode, best_vector)),
+                                    wall_s=elapsed_s+time.monotonic()-start)
+                    save_progress(out, step, dict(**values, best_vector=best_vector), metadata)
                 if stale == 3:
                     break
         trained = expand(table, mode, best_vector)
         if mode == "acoustic" and not np.array_equal(trained[:, 128:], table[:, 128:]):
             raise ValueError("Unexpected prosody update")
-        audit = self.audit()
+        self.audit()
         np.save(out / "vector.npy", best_vector, allow_pickle=False)
-        save(out / "result.json", dict(**audit, mode=mode, seed=seed, lr=.0002, penalty=.01, duration_weight=.001,
-                                       base=base, parameters=count, fit=list(data), seconds=elapsed,
-                                       requested=seconds, languages=languages, steps=step, budget=steps,
+        save(out / "result.json", dict(**settings, source=resume, steps=step, budget=steps,
                                        history=history, best_step=best_step, best=best, table_sha=sha(trained),
                                        change_l2=float(np.linalg.norm(best_vector-initial)),
-                                       wall_s=time.monotonic()-start))
+                                       wall_s=elapsed_s+time.monotonic()-start))
         if not np.array_equal(trained, resolve(ROOT, out.name, self.manifest)):
             raise ValueError("Vector reload mismatch")
 
@@ -202,12 +293,25 @@ def main():
     p.add_argument("--seed", type=int, choices=SEEDS, default=SEEDS[0])
     p.add_argument("--steps", type=int, choices=range(50, 501, 50), default=500)
     p.add_argument("--device", choices=["cpu", "mps"], default="cpu")
+    p.add_argument("--resume", metavar="RUN", help="resume the last complete 10-step checkpoint in a new run")
+    p.add_argument("--check-replay", metavar="RUN", help="require an exact match at the next 10-step checkpoint")
+    p.add_argument("--mps-mib", type=int, default=3150, help="MPS process allocation ceiling in MiB (max 3150)")
     args = p.parse_args()
+    if args.check_replay and not args.resume:
+        p.error("--check-replay requires --resume")
+    if args.resume and args.mode == "controls":
+        p.error("only fitting supports --resume")
+    for label in (args.resume, args.check_replay):
+        if label is not None:
+            check(label)
     check(args.name)
     if args.mode != "controls":
         if not args.controls:
             p.error("Supply a matching --controls name first")
         check(args.controls)
+    if args.device == "mps":
+        configure_mps(args.mps_mib)
+    torch.set_num_interop_threads(1)
     torch.set_num_threads(2)
     torch.manual_seed(args.seed)
     out = RESULTS / "adapt" / args.name
@@ -216,7 +320,8 @@ def main():
     if args.mode == "controls":
         exp.controls(out)
     else:
-        exp.train(out, args.controls, args.mode, args.seconds, args.languages, args.seed, args.steps)
+        exp.train(out, args.controls, args.mode, args.seconds, args.languages, args.seed, args.steps,
+                  args.resume, args.check_replay)
 
 
 if __name__ == "__main__":

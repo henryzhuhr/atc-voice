@@ -1,15 +1,15 @@
 # Qwen3-TTS 的 Swift MLX 后端
 
-[实验计划](../../docs/benchmark.md) · [命令行入口](../MLXCLI/VoiceBenchMLXCLI.swift) · [历史预筛](../../results/screen/mlx-swift/README.md)
+[实验计划](../../docs/benchmark.md) · [命令行入口](../MLXCLI/VoiceBenchMLXCLI.swift) · [历史预筛](../../tools/mlx-swift/README.md#历史预筛结果)
 
 `MLXBackendFactory.make` 只从本机加载权重，返回可串行复用的 `SpeechBackend`。模型、分词器及参考音在加载时准备，生成由 Swift 完成。正式计时使用 ARM64 Release 构建，避免与下载、转写及其他推理同时运行。
 
 ## 如何复跑
 
-以下命令从项目根目录运行。每个配置使用新的运行编号，避免覆盖已有记录。每次下载新权重后可先用 `--preload-only` 单独准备分词器，并记录冷启动前是否已有 `tokenizer.json`。
+先按[双模型流程](../../tools/voices/README.md)准备并校验 Qwen，完成构建。以下命令从项目根目录运行，直接调用二进制不经过负载保护。每个配置使用新的运行编号，避免覆盖已有记录。每次下载新权重后可先用 `--preload-only` 单独准备分词器，并记录冷启动前是否已有 `tokenizer.json`。
 
 ```sh
-swift build -c release --product voice-bench-mlx
+export MLX_TTS_MODEL_PATH="$PWD/.local/mlxswift/models/mlx-community_Qwen3-TTS-12Hz-0.6B-CustomVoice-8bit"
 BIN=.build/release/voice-bench-mlx
 RUN="$(date -u +%Y%m%dT%H%M%SZ)-qwen"
 OUT="results/runs/$RUN"
@@ -27,7 +27,7 @@ for engine in upstream fast; do
   done
 done
 
-python3 tools/mlx-swift/check_chunks.py "$OUT"/upstream-* "$OUT"/fast-*
+uv run python tools/mlx-swift/check_chunks.py "$OUT"/upstream-* "$OUT"/fast-*
 ```
 
 单句冷启动不要传 `--warmup-ids`。另可用 [compare.py](../../tools/bench/compare.py) 串行执行各配置。它默认选择原版和 0.32 秒分块，直接运行 CLI 时 CustomVoice 的默认值为 Fast 和 0.16 秒。
@@ -64,7 +64,7 @@ for size in 0.6B 1.7B; do
     done
   done
 done
-python3 tools/mlx-swift/check_chunks.py "$OUT"/base-*
+uv run python tools/mlx-swift/check_chunks.py "$OUT"/base-*
 ```
 
 Base 对照组要清除 `MLX_TTS_VOICE`，复用同一参考音和转写。核对 `reference_audio_sha256`、`reference_text_sha256` 和 `reference_speech_codes_sha256`。最后一项按 `[1, 16, 帧数]` 顺序对 Int32 参考语音码计算。Fast 在加载时调用上游编码器，保留已求值的参考条件，释放完整模型并清理分配器缓存后再载入 Fast。`load_seconds` 包含两次加载，`reference_preparation_ms` 仅统计参考条件的准备时间。
@@ -100,7 +100,7 @@ for capture in none both; do
       --backend-config "fast_capture_weights=$capture" --backend-config "fast_fuse_projections=$fuse"
   done
 done
-python3 tools/mlx-swift/check_chunks.py "$OUT"/graph-*
+uv run python tools/mlx-swift/check_chunks.py "$OUT"/graph-*
 ```
 
 ### Fast 前缀缓存
@@ -115,11 +115,11 @@ python3 tools/mlx-swift/check_chunks.py "$OUT"/graph-*
 
 ```sh
 for compact in false true; do
-  python3 tools/bench/compare.py mlx "$RUN-prefix-$compact" \
+  uv run python tools/bench/compare.py mlx "$RUN-prefix-$compact" \
     --phase screen --ids Z1,E1 --stream --no-warmup \
     -p engine=fast -p voice=Vivian -p temperature=0 -p "fast_compact_prefix=$compact"
 done
-python3 tools/mlx-swift/check_chunks.py results/three-models/bench/"$RUN"-prefix-*
+uv run python tools/mlx-swift/check_chunks.py results/three-models/bench/"$RUN"-prefix-*
 ```
 
 ### Fast 帧上限
@@ -134,7 +134,7 @@ Talker 要扣除说话人、语言、指令和目标文本等预填输入。Base
 
 ```sh
 for factor in 6 8 10; do
-  python3 tools/bench/compare.py mlx "$RUN-aiden-$factor" \
+  uv run python tools/bench/compare.py mlx "$RUN-aiden-$factor" \
     --phase screen --ids C1 --stream --no-warmup \
     -p engine=fast -p voice=Aiden -p temperature=0 -p "fast_frame_multiplier=$factor" \
     || echo "factor=$factor failed"

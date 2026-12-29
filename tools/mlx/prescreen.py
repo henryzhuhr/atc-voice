@@ -16,7 +16,7 @@ and no ASR.
 Typical use (from the repository root, with the project venv):
 
     HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
-    .local/mlx/venv/bin/python tools/mlx/prescreen.py \
+    uv run --extra review python tools/mlx/prescreen.py \
         --model "$SNAPSHOT_DIR" \
         --out-root results/screen/mlx \
         --run-id 20261225T003000Z-vivian \
@@ -625,7 +625,7 @@ def base_config(args: argparse.Namespace, plan: dict[str, Any], model_meta: dict
         "runtime": {
             "packages": package_versions(),
             "uv": run_capture(["uv", "--version"]),
-            "mlx_audio_note": "installed with: uv pip install --python .local/mlx/venv/bin/python mlx-audio==0.6.13 (UV_CACHE_DIR=.local/mlx/uv)",
+            "mlx_audio_note": "Reproduce with uv run --extra review python tools/mlx/prescreen.py",
         },
         "environment_variables": environment_record(),
         "paths": {

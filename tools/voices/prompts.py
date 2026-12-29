@@ -9,10 +9,9 @@ from assets import RESULTS
 from corpus import CORPUS, DEV, canon, make, save, sha
 
 
-def build(count):
+def build(count, out=RESULTS / "inputs"):
     seed = 20261227
     rng = random.Random(seed)
-    out = RESULTS / "inputs"
     previous = set()
     def collect(path):
         for e in json.loads(path.read_bytes())["entries"]:

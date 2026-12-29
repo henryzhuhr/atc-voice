@@ -8,7 +8,7 @@ misreading.  An ASR no-alarm is not evidence that the audio is correct.
 
 Typical run from the repository root:
 
-    .local/mlx/venv/bin/python tools/review/asr_screen.py
+    uv run --extra review python tools/review/asr_screen.py
 
 The default run transcribes the dry clips with the pinned local Qwen3-ASR
 MLX checkpoint, compares the transcript against structured
@@ -1851,14 +1851,14 @@ def build_readme(
     lines.append("")
     lines.append("## 复跑命令")
     lines.append("")
-    lines.append("在仓库根目录执行（需使用 `.local/mlx/venv`）：")
+    lines.append("在仓库根目录执行（通过 uv 启用 review 依赖）：")
     lines.append("")
     lines.append("```bash")
     if audio_variant == "dry":
-        lines.append(".local/mlx/venv/bin/python tools/review/asr_screen.py")
+        lines.append("uv run --extra review python tools/review/asr_screen.py")
     else:
         lines.append(
-            ".local/mlx/venv/bin/python tools/review/asr_screen.py \\\n"
+            "uv run --extra review python tools/review/asr_screen.py \\\n"
             "  --audio-variant vhf --out-dir results/review/asr/vhf"
         )
     lines.append("```")

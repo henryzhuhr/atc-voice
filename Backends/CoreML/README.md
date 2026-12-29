@@ -3,7 +3,7 @@
 Core ML / ANE 路线的 Swift 后端正交适配：用 [TTSKit](https://github.com/argmaxinc/argmax-oss-swift) 在本机加载
 `argmaxinc/ttskit-coreml` 的 Qwen3-TTS 0.6B custom-voice 预编译 Core ML 权重，按 `Sources/VoiceBench` 的
 `SpeechBackend` 契约输出原生 24 kHz 单声道 PCM。六句预筛已跑通；**尚未人工听辨，不写“通过”**；
-1.7B、ANE 执行轨迹、正式 100/500 句长跑均未做。
+本页的首轮预筛未覆盖 1.7B、ANE 执行轨迹或正式长跑。后续结果见[跨后端评测](../../docs/benchmark-results.md)。
 
 > 状态、数值与证据以本目录 + `results/screen/coreml/` 为准。`results/` 被 `.gitignore` 忽略，属于运行产物；
 > 本 README 与 `tools/coreml/` 是随源码保留的说明与复算脚本。
@@ -21,26 +21,21 @@ Core ML / ANE 路线的 Swift 后端正交适配：用 [TTSKit](https://github.c
 | `tools/coreml/verify_manifest.py` | 核对 manifest 与本地文件，可选 `--check-hf` 对照 HF 该 revision 的 LFS SHA-256 / git blob SHA-1 |
 | `tools/coreml/summarize_screen.py` | 从 harness 产物生成逐句 Markdown 摘要（不改运行结果） |
 
-未改根 `Package.swift`、`Sources/VoiceBench`、`Sources/VoiceCLI`、`Tests`。仅依赖根 `Package.swift` 已声明的
-`BackendCoreML`（path `Backends/CoreML`）与 `voice-bench-coreml`（path `Backends/CoreMLCLI`）target，以及 local dependency
-`.local/coreml/argmax-oss-swift` 的 `TTSKit` product。
+[Package.swift](../../Package.swift) 声明了 BackendCoreML 和 voice-bench-coreml 两个 target，通过本地依赖使用 TTSKit。按照[环境准备](../../tools/voices/SETUP.md)运行 `uv run atc setup` 后再单独构建此后端。此处的 Core ML 模型需要额外下载，当前两套 MLX 权重无需执行本页的下载步骤。
 
 ## 2. 固定版本与来源
 
 | 项 | 值 |
 | --- | --- |
-| 分支 | `feature/tts-benchmark`（未提交/未推送） |
-| TTSKit 源码 | `.local/coreml/argmax-oss-swift`，`argmaxinc/argmax-oss-swift` revision `65e902c3126d23ee1c0bfe1bbecea5216b108a68`（short `65e902c`） |
+| TTSKit 源码 | [setup.sh](../../tools/voices/setup.sh) 固定 argmax-oss-swift 修订并检查本地检出 |
 | 模型仓库 | `argmaxinc/ttskit-coreml`，默认固定 revision `065712357592bc0d194cf7cd91852c5cde3eb1b8`（2026-12-25 解析自 `main`） |
 | 模型变体 | `qwen3_tts/12hz-0.6b-customvoice`（`model=0.6b`，TTSKit `TTSModelVariant.qwen3TTS_0_6b`） |
 | 组件与精度 | `text_projector` W8A16；`code_embedder` W16A16；`multi_code_embedder` W16A16；`code_decoder` W8A16-stateful；`multi_code_decoder` W8A16-multifunction；`speech_decoder` W8A16-multifunction |
 | Tokenizer | `Qwen/Qwen3-0.6B` @ `c1899de289a04d12100db370d81485cdf75e47ca`（TTKit 0.6B/1.7B 共用）；文件 `config.json`、`tokenizer_config.json`、`tokenizer.json`；**不从 `ttskit-coreml` 仓库获取**（该仓库不含 tokenizer 文件） |
 | 运行时 | TTSKit / Core ML；macOS 27.3（Build 26C62），Apple M5 arm64，Apple Swift 6.4.4（swiftlang-6.4.4.3.6）；本机 32 GB 统一内存 |
-| 权重许可 | `argmax-oss-swift` 源码为 MIT（`LICENSE`）；`argmaxinc/ttskit-coreml` 的 HF 模型卡**未声明 license**（API `cardData.license` 为空）。是否可用于本项目需 lead 单独确认，本目录只记录事实，不代替许可结论。 |
+| 权重许可 | `argmax-oss-swift` 源码为 MIT（`LICENSE`）；`argmaxinc/ttskit-coreml` 的 HF 模型卡**未声明 license**（API `cardData.license` 为空）。分发前需单独确认使用许可，本目录只记录事实，不代替许可结论。 |
 
-> 平台备注：根 `Package.swift` 的平台声明保持 `.macOS(.v14)` 未改；TTSKit 的 multifunction 资产在其源码注释中要求
-> macOS 15+/iOS 18+（`#available(macOS 15.0, ...)` 路径）。因此**实际可运行下限是 macOS 15**，本次只在 macOS 27.3 验证。
-> 若 lead 要收紧平台声明，可在根 `Package.swift` 改为 `.macOS(.v15)`；本工作流未改。
+本项目的最低部署版本以 [Package.swift](../../Package.swift) 为准。TTSKit 内部的 `#available(macOS 15.0, ...)` 仅用于选择实现路径，不能据此降低项目部署版本。历史验证限于上表的 Mac，未验证 iOS 真机。
 
 ## 3. 构建与命令
 
@@ -75,7 +70,7 @@ BIN="$(swift build -c release --show-bin-path)/voice-bench-coreml"   # 本机为
 - 下载前会检查同目录已有 marker：若已安装的 revision 与请求不同则拒绝覆盖/改标（保护另一配置的缓存）。
 - 下载失败：TTSKit/TLS 失败最多重试 5 次（退避 3/6/9/12 秒），tokenizer 文件每个重试 5 次；最终失败以
   `CoreMLBackendError[download_failed]` 退出码 1 报错。失败不写 manifest/marker。
-- 校验：`python3 tools/coreml/verify_manifest.py --manifest <manifest> [--check-hf]`。
+- 校验：`uv run python tools/coreml/verify_manifest.py --manifest <manifest> [--check-hf]`。
   不带 `--check-hf` 只核对本地大小/SHA-256 与 manifest 摘要；带 `--check-hf` 还会拉 HF API tree 核对
   该 revision 的 LFS `sha256` 或 git blob SHA-1，并检查 manifest 恰好覆盖该 variant 的全部文件。
 
@@ -87,7 +82,7 @@ BIN="$(swift build -c release --show-bin-path)/voice-bench-coreml"   # 本机为
 ```
 
 校验本地缓存 → TTSKit 加载 6 个模型 + tokenizer →（若 `prewarm=true` 先编译）→ 预建 prompt cache；
-打印 metadata/启动 JSON 并写 `<out>/startup.json`，不生成语音。冷启动的进程外计时由 lead 负责；`run` 每次也会写
+打印 metadata/启动 JSON 并写 `<out>/startup.json`，不生成语音。冷启动需在进程外另行计时；`run` 每次也会写
 `<out>/startup.json`，其中 `backend_ready_uptime_ns - cli_entered_uptime_ns` 即 CLI 入口到 backend ready 的单调时钟差，
 `process_age_at_backend_ready_seconds` 来自 `kinfo_proc.p_starttime`（进程启动→ready 的近似值）。
 
@@ -176,8 +171,8 @@ BIN="$(swift build -c release --show-bin-path)/voice-bench-coreml"   # 本机为
 
 ```sh
 "$BIN" summarize --csv results/screen/coreml/<run-id>/sentences.csv
-python3 tools/coreml/summarize_screen.py results/screen/coreml/<run-id> --out /tmp/summary.md
-python3 tools/coreml/verify_manifest.py --manifest results/screen/coreml/model-manifest-0.6b.json --check-hf
+uv run python tools/coreml/summarize_screen.py results/screen/coreml/<run-id> --out /tmp/summary.md
+uv run python tools/coreml/verify_manifest.py --manifest results/screen/coreml/model-manifest-0.6b.json --check-hf
 ```
 
 ## 4. `--backend-config` 键（写入 `BenchmarkConfig.backendConfig` 或 CLI 重复 `--backend-config k=v`）
@@ -267,7 +262,7 @@ python3 tools/coreml/verify_manifest.py --manifest results/screen/coreml/model-m
 - 这是相对 TTSKit 上游单槽行为的适配层选择，已写入 metadata（`prompt_cache_policy=multi`、
   `prompt_cache_prebuilt=true`、`prompt_cache_keys`），并提供 `prompt_cache=single`（上游行为）与 `off`（强制重建）
   以便对照；各值互不替代、不会被静默改写。
-- 影响：若 lead 要按“上游开箱行为”对比，需显式 `prompt_cache=single`；默认 multi 的数字不代表去掉 prompt cache
+- 影响：若要按“上游开箱行为”对比，需显式 `prompt_cache=single`；默认 multi 的数字不代表去掉 prompt cache
   的完全冷 prefill。冷启动/首句含构建耗时的总账请看 `startup.json` 的 `cli_to_backend_ready_seconds`。
 
 ### 5.5 生成参数（固定，实际值取自 TTSKit `GenerationOptions` 默认）
@@ -348,14 +343,14 @@ cat Backends/CoreML/CoreMLCodecTrace.swift tools/coreml/test_codec_trace.swift |
     （TTSKit modelLoad 25.47 s + tokenizer 1.06 s），prompt caches 1.34 s，CLI 入口→ready **27.87 s**（进程启动→ready 28.18 s）。
   - 之后的新进程（命中 Core ML 编译缓存，但仍为新进程）：`loadModels` 0.89–1.12 s（modelLoad 0.21–0.27 s +
     tokenizer 0.67–0.85 s），prompt caches 0.59–0.94 s，CLI 入口→ready **1.47–1.93 s**。
-  - 因此“新进程”不等于“首次安装/首次编译”；lead 做冷启动 3 次时需标注编译缓存是否已存在（本次首次 27.87 s 是编译缓存
+  - 因此“新进程”不等于“首次安装/首次编译”；重复测量 3 次冷启动时需标注编译缓存是否已存在（本次首次 27.87 s 是编译缓存
     冷的一次，复测是编译缓存热）。Core ML 编译缓存的存放位置/是否可清理未审计。
 
 ## 7. 六句预筛结果（`results/screen/coreml/`）
 
 > **状态：6/6 句生成与记录成功（推理链路、采样率、流式分块可用）；人工听辨：待人工听辨（未通过、未淘汰）。**
 > 以下为 2026-12-25 在 Apple M5 / macOS 27.3 / **release** 构建上的**预筛观察**（n=6、单轮、非正式 P95），
-> 不替代 lead 的筛选判定，也不构成“预筛通过”。权威明细在各 run 目录的 `sentences.csv`、`chunks/`、`summary.md`、
+> 预筛记录只证明生成情况。权威明细在各 run 目录的 `sentences.csv`、`chunks/`、`summary.md`、
 > `config-*.json`、`startup.json`。
 
 ### 7.1 预筛配置与命令
@@ -456,7 +451,7 @@ cat Backends/CoreML/CoreMLCodecTrace.swift tools/coreml/test_codec_trace.swift |
   Z1/E1（国航 1234、09L、起飞许可；同席位中英切换）、Z4/E4（国航 017、09R 外等待、首位 0）、
   C1（滑行至 27R 外等待、联系塔台 118.1）、A3（川航 8633、复飞、爬升保持 1200 米）。
 - 听辨项：关键字段是否完整/正确（呼号、前导零、左右、等待动作、频率、复飞、高度与单位）、有无吞词/错读/异常尾音、
-  中英是否像同一位管制员、语速与停顿；听辨结论与去留依据由 lead/听辨组填写。
+  中英是否像同一位管制员、语速与停顿；听辨结论与去留依据由听辨者填写。
 - 在人工听辨完成前：状态只写“**已生成，待人工听辨**”；不能由 RTF/延迟数字推断音质或正确性。
 
 ## 8. 未完成项与限制
@@ -464,7 +459,7 @@ cat Backends/CoreML/CoreMLCodecTrace.swift tools/coreml/test_codec_trace.swift |
 - **人工听辨未做**：所有预筛音频只完成生成与记录，均标注“待人工听辨”；未核对关键字段，不得写“通过”。
 - **1.7B**：未下载（约 2.2 GB 以上）、未构建/未测；`model=1.7b` 配置已解析但本次不提供结果。
 - **ANE 归因**：未采 Xcode/Instruments 轨迹，四组计算单元的性能对照未做；只记录请求值。
-- **正式测量**：未做冷启动重复采样、预热 3 次、20 句固定轮、交替轮、100/500 句长跑、带载测试；这些由 lead 排程。
+- 本页的预筛结果不覆盖冷启动重复采样、预热后固定轮、交替轮、长跑和带载测试。
 - **release 构建**：预筛使用 release 二进制；debug 仅用于编译验证。首次编译缓存（CoreML 编译缓存）状态未单独审计，
   `load_seconds` 是当时实测（可能受已有编译缓存影响）。
 - **下载网络**：本机到 `huggingface.co` 当时出现间歇 TLS 失败；已在下载路径加显式重试。下载耗时与正式计时分开。
@@ -472,5 +467,3 @@ cat Backends/CoreML/CoreMLCodecTrace.swift tools/coreml/test_codec_trace.swift |
   切换 revision 需换 `download_base` 或清理缓存，适配层会显式拒绝混用。
 - **`--config` 的 `backendName`**：必须为 `coreml`/`coreml-ttskit`；`BenchmarkConfig` 默认值 `simulator` 会被拒绝
   （除 `--download-only`/`--preload-only` 外），不静默改后端。
-- **未改规格**：未改根 `Package.swift`、`Sources/VoiceBench`、`Sources/VoiceCLI`、`Tests`。唯一平台提示见 §2
-  （TTSKit multifunction 资产实际需 macOS 15+，本次未改平台声明）。

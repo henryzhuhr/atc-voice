@@ -1,4 +1,4 @@
-"""Run from the repo root with .local/coreai/.venv/bin/python tools/coreai/test_cosyvoice_prefill.py.
+"""Run from the repo root with uv run --extra coreai python tools/coreai/test_cosyvoice_prefill.py.
 
 Uses a two-layer synthetic LLM. No checkpoints or Core AI runtime are needed.
 """

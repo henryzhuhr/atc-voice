@@ -8,10 +8,10 @@ noise and sherpa-onnx exposes no seed for Kokoro, so run this in a fresh
 process to observe cross-process variation.
 
 Usage:
-    .local/cpu/.venv/bin/python tools/cpu/probe_repeatability.py once
-    .local/cpu/.venv/bin/python tools/cpu/probe_repeatability.py warm
-    .local/cpu/.venv/bin/python tools/cpu/probe_repeatability.py twice
-    .local/cpu/.venv/bin/python tools/cpu/probe_repeatability.py warm_twice
+    uv run --extra cpu python tools/cpu/probe_repeatability.py once
+    uv run --extra cpu python tools/cpu/probe_repeatability.py warm
+    uv run --extra cpu python tools/cpu/probe_repeatability.py twice
+    uv run --extra cpu python tools/cpu/probe_repeatability.py warm_twice
 
 See results/screen/cpu/repeatability-probe.md for the observed output.
 This probe is auxiliary and not part of the six-sentence prescreen.

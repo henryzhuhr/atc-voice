@@ -1,4 +1,4 @@
-"""Run with .local/coreai/.venv/bin/python tools/coreai/test_qwen3_predictor.py.
+"""Run with uv run --extra coreai python tools/coreai/test_qwen3_predictor.py.
 
 Only synthetic CPU tensors are used. No checkpoint, export or Core AI runtime.
 """

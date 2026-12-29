@@ -20,11 +20,11 @@ The script intentionally keeps the CPU path small:
 
 Typical use from the repository root (one run per thread count / lexicon mode):
 
-    .local/cpu/.venv/bin/python tools/cpu/prescreen.py \
+    uv run --extra cpu python tools/cpu/prescreen.py \
         --run-id 20261224T172500Z-kokoro-t1-stock \
         --num-threads 1
 
-    .local/cpu/.venv/bin/python tools/cpu/prescreen.py \
+    uv run --extra cpu python tools/cpu/prescreen.py \
         --run-id 20261224T172530Z-kokoro-t1-supp \
         --num-threads 1 \
         --extra-lexicon tools/cpu/lexicon-supplement.txt

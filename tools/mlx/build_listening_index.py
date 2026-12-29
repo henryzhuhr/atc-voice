@@ -15,7 +15,7 @@ listen to or transcribe anything, and no listening conclusion is implied.
 
 Usage (from the repository root):
 
-    .local/mlx/venv/bin/python tools/mlx/build_listening_index.py \
+    uv run --extra review python tools/mlx/build_listening_index.py \
         --run-id 20261224T162056Z-vivian 20261224T162121Z-ryan \
         --shuffle-seed 20261225 --overwrite
 """

@@ -1,4 +1,4 @@
-"""Run .local/coreai/.venv/bin/python tools/coreai/test_kokoro_precision.py.
+"""Run uv run --extra coreai python tools/coreai/test_kokoro_precision.py.
 
 Uses a small synthetic decoder without a checkpoint or the Core AI runtime.
 """

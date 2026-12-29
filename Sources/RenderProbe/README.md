@@ -240,14 +240,14 @@ swift build -c release --product voice-bench
 DIR=results/render/release
 CFG="$DIR/calibration/config.json"
 .build/release/render-probe calibrate --out "$DIR/calibration"
-python3 tools/render/run.py --config "$CFG" --out "$DIR/baseline"
-python3 tools/render/run.py --config "$CFG" --out "$DIR/loaded" \
+uv run python tools/render/run.py --config "$CFG" --out "$DIR/baseline"
+uv run python tools/render/run.py --config "$CFG" --out "$DIR/loaded" \
   --baseline "$DIR/baseline" --sentences "$DIR/voice/sentences.csv" --timeout 7200 -- \
   .build/release/voice-bench run --out "$DIR/voice" --load-condition render --simulated --ids Z1,E1
-python3 tools/render/recompute.py "$DIR/loaded"
+uv run python tools/render/recompute.py "$DIR/loaded"
 ```
 
-- 驱动只依赖 Python 标准库。用 `python3 tools/render/test_run.py` 可独立验证模拟时间线和进程清理，无需 Metal。
+- 驱动只依赖 Python 标准库。用 `uv run python tools/render/test_run.py` 可独立验证模拟时间线和进程清理，无需 Metal。
 - 每次为 `--out` 和 `--sentences` 使用新路径。基线默认预热 10 秒、采样 60 秒。带载组等首批采样帧出现后启动语音命令，
   在命令退出时通知探针收尾，持续时间无需预估。`--startup-timeout` 包含探针预热，`--timeout` 限制整条命令，
   后端单句超时仍由语音命令设置。失败保留日志和已有样本，超时退出码为 124。

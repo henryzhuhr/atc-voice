@@ -1,31 +1,22 @@
 # Swift 原生 MLX 后端（BackendMLX / voice-bench-mlx）
 
-> 状态：已实现并编译通过（debug + release）。六句预筛（Vivian 整句 6/6、Ryan 整句 6/6、Vivian 原生流式 2/2）与种子复现、错误路径证据见 [`results/screen/mlx-swift/README.md`](../../results/screen/mlx-swift/README.md)。**人工听辨未进行，预筛未判定通过；正式测量未开始。** 本路线是 **Swift 原生 MLX**，正式计时不调用 Python；Python 预筛在 `results/screen/mlx/`，未改动。
+本页保留首轮 Swift MLX 预筛方法、版本和[历史预筛结果](#历史预筛结果)。当前环境与模型准备见[双模型流程](../voices/README.md)，当前性能与选型见[实验结果](../../docs/benchmark-results.md)。历史预筛未进行人工听辨。正式计时使用 Swift 原生推理，Python 预筛另计。
 
 ## 1. 交付内容与边界
 
 | 位置 | 内容 |
 | --- | --- |
-| `Backends/MLX/BackendMLX.swift` | `MLXBackendFactory.make(_:)`、`MLXSpeechBackend`、错误类型；模型校验/加载/overlay、metadata、整句与原生流式 `generate` |
-| `Backends/MLXCLI/main.swift` | 可执行 `voice-bench-mlx`：参数解析、`Benchmark.execute(MLXBackendFactory.make, config:)`、backend holder、`--warmup-ids` / `--rounds` / `--preload-only`、manifest/preload 记录 |
+| `Backends/MLX/MLXBackendFactory.swift`、`Backends/MLX/BackendMLX.swift` | `MLXBackendFactory.make(_:)`、`MLXSpeechBackend`、错误类型；模型校验/加载/overlay、metadata、整句与原生流式 `generate` |
+| `Backends/MLXCLI/VoiceBenchMLXCLI.swift` | 可执行 `voice-bench-mlx`：参数解析、`Benchmark.execute(MLXBackendFactory.make, config:)`、backend holder、`--warmup-ids` / `--rounds` / `--preload-only`、manifest/preload 记录 |
 | `tools/mlx-swift/prepare_model_overlay.sh` | 从固定 HF snapshot 创建 symlink overlay（显式可检查版；后端也会自动创建） |
 | `tools/mlx-swift/README.md` | 本文件 |
 | `results/screen/mlx-swift/` | 预筛产物、校验与复现证据（见该目录 README） |
-| `Package.resolved` | **SwiftPM resolve 更新（未跟踪文件）**：新增 mlx-audio-swift、mlx-swift、swift-transformers 等 pin；见下。未编辑根 `Package.swift`，未改 `Sources/`、`Tests/`、`docs/`、`Resources/`（临时测试语料在 `.tmp/agents/mlx-swift/`） |
+| [Package.resolved](../../Package.resolved) | 当前 SwiftPM 依赖版本，随仓库分发 |
 | `.local/mlxswift/models/mlx-community_Qwen3-TTS-12Hz-0.6B-CustomVoice-8bit/` | 自动创建的模型 overlay（`tokenizer.json` 生成于此；`.local/` 被 `.gitignore` 忽略） |
-
-未提交、未推送。未替换模型，未下载其它权重。
 
 ## 2. 构建与版本
 
-```bash
-cd /Users/henryzhuhr/project/atc-voice
-swift package resolve                                  # 首次较慢：clone mlx-audio-swift、mlx-swift 及其子模块
-swift build --product voice-bench-mlx                  # debug，要求通过；实测 Build complete
-swift build -c release --product voice-bench-mlx       # 屏幕/正式用；首次实测 141 s，增量约 90 s
-.build/debug/voice-bench-mlx --version
-.build/release/voice-bench-mlx --version
-```
+从仓库根目录按[环境准备](../voices/SETUP.md)解析依赖，用 `uv run atc build` 构建 Release。运行 `.build/release/voice-bench-mlx --version` 核对可执行文件。以下为原实验版本，复测时另记本机版本。
 
 - Swift 6.4.4（swiftlang-6.4.4.3.6），arm64-apple-macosx27.3.0；Apple M5 / 32 GiB / macOS 27.3 (26C62)。
 - `mlx-audio-swift` @ `ea001a1087a813abd1d73d7267fb9f807bddb319`（根 `Package.swift` 已 pin；无 release tag）。
@@ -34,7 +25,9 @@ swift build -c release --product voice-bench-mlx       # 屏幕/正式用；首�
 - 首次 `swift package resolve` 会 clone `Neywa-Labs/mlx-audio-swift` 并初始化 `mlx-swift` 子模块（mlx-c 等），耗时数分钟；之后缓存复用。构建与其它组共享 `.build`，SwiftPM 会串行化；**正式计时前不要并行构建/下载/校准**。
 - 运行依赖：模型本地文件仅需 HF 缓存与 overlay；推理不联网。已验证 `HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1` 下可加载并逐字节复现 Z1。
 
-## 3. 模型与 overlay（不重复下载、不改 HF 缓存）
+## 3. 历史 HF 缓存与 overlay
+
+本节适用于已存在 Hugging Face 快照的旧环境。新设备可直接用 `uv run atc models download --model qwen` 和 `uv run atc models convert --model qwen`，跳过本节的缓存准备。不要对已生成的模型目录重复运行旧版 overlay 脚本。
 
 - checkpoint：`mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-8bit` @ revision `049ef77fe8816b536193c0c25f9a214d17921282`，snapshot：
   `~/.cache/huggingface/hub/models--mlx-community--Qwen3-TTS-12Hz-0.6B-CustomVoice-8bit/snapshots/049ef77fe8816b536193c0c25f9a214d17921282`。
@@ -170,7 +163,7 @@ CLI 额外写出 `<out>/pipeline-manifest.json` 并把同一 JSON 打印到 stdo
 
 `RunRecord.backend` 取 metadata `backend` → `mlx-swift`；`voice` = `Vivian`/`Ryan`；`model_revision` = pinned revision。`RunRecord.lang` 仍是语料 `zh-CN`/`en-US`；实际传给上游的 language 在 metadata 映射、`run.log` 逐句输出与 `config-*.json` 中可见。
 
-## 6. 屏幕结果摘要（完整表见 results README）
+## 历史预筛结果
 
 - Vivian 整句 6/6：4.56–8.00 s 音频，total_ms 1.593–2.841 s，RTF 0.345–0.401；逐句 total_ms 合计 13.299 s（音频 36.96 s）；RSS ≈1990–1992 MB；MLX 峰值 4519–5304 MB；加载 0.322 s。
 - Vivian 流式 Z1/E1：15 / 22 块，原始首块 263.9 / 121.6 ms，首个含语音块 375.4 / 235.3 ms，缓冲就绪 486.5 / 235.3 ms，欠载 0 / 0，total 1981.0 / 2582.4 ms，RTF 0.434 / 0.371。
@@ -178,7 +171,7 @@ CLI 额外写出 `<out>/pipeline-manifest.json` 并把同一 JSON 打印到 stdo
 - 全部 14 条 screen WAV：24 kHz / 1 ch / Int16，帧数=CSV samples，无削波；流式块和=帧数、率=24000。`checks/audio-validation.json`、`checks/wav-sha256.txt`。
 - 与 Python 预筛（Vivian，mlx-audio 0.6.13）：同 6 句时长 36.96 s vs 39.12 s、墙钟 13.299 s vs 12.241 s（+8.6%）；token/样本数不同，**不是逐样本复现**；Swift 版是独立移植实现，读音/听感必须人工复核。详见 results README §7。
 - 加载/预载（仅诊断）：`--preload-only` release 三次 `firstLoadMs` 241.6 / 243.4 / 247.1 ms，`/usr/bin/time -l real` 0.26 / 0.27 / 0.27 s（热缓存，不是正式冷启动）；`tokenizer.json` 首次生成时加载 1.138 s（debug 冒烟）。
-- **这些均为预筛/屏幕信息，不是正式成绩；人工听辨 `not_performed`，`passed: false`。** 目标 RTF < 0.30、RSS < 1.5 GiB 等正式门槛本窗口未按正式口径评估。
+- **这些均为预筛/屏幕信息，不是正式成绩；人工听辨 `not_performed`，`passed: false`。** 目标 RTF < 0.30、RSS < 1.5 GiB 等正式门槛该轮未按正式口径评估。
 
 ## 7. 已做/未做与风险
 
@@ -188,56 +181,62 @@ CLI 额外写出 `<out>/pipeline-manifest.json` 并把同一 JSON 打印到 stdo
 
 未做/限制：
 - **未人工听辨、未用 ASR**；不能判定可懂度、关键字段、同声线中英一致性、是否通过预筛。
-- **未跑正式测量**（cold 3 次、warmup 丢弃、formal 20 句/固定 6 句、alternating、sustained、100/500 句长跑、渲染竞争）；本次屏幕运行时有其他组并行构建/下载，墙钟不作正式成绩。
+- **本轮未跑正式测量**（cold 3 次、warmup 丢弃、formal 20 句/固定 6 句、alternating、sustained、100/500 句长跑、渲染竞争）；该轮预筛时有其他组并行构建/下载，墙钟不作正式成绩。
 - 未做逐算子 Metal/ANE 归属；仅记录 `Device.defaultDevice()=gpu` 与 MLX 峰值日志；未实现 MLX allocator 内存上限/缓存控制实验。
 - 未对 `variable` 种子组、`explicit` 种子、`voice instruction`、`stream=false` 外其它间隔做验证；`streaming_interval` 可通过 `--backend-config streaming_interval=` 改，改后需重验块大小。
 - 未改上游代码（`.build/checkouts` 只读使用）；若上游 `max_tokens` 上限、流式解码或 tokenizer.json 生成在升级后变化，需要重新验证并重测；依赖 pinned revision，不要浮动升级后直接比较。
-- 模型 overlay 绝对 symlink 指向当前用户 HF 缓存；换机器/换缓存需删 `.local/mlxswift/models/...` 重建（或跑 `prepare_model_overlay.sh`）。`.local/` 被忽略，不可作为长期唯一权重来源。
-- Swift 实现的输出与 Python 预筛并非逐字节/逐 token 相同；同 seed 跨实现不可比（种子数值与采样算法均不同）。不要用本窗口的 Swift 数据直接替换 Python 预筛结论。
+- 模型 overlay 绝对 symlink 指向当前用户 HF 缓存；若换机后链接失效，保留旧目录副本并按双模型流程重建。`.local/` 被忽略，不可作为长期唯一权重来源。
+- Swift 实现的输出与 Python 预筛并非逐字节/逐 token 相同；同 seed 跨实现不可比（种子数值与采样算法均不同）。不要用该轮的 Swift 数据直接替换 Python 预筛结论。
 - 首次构建耗时较长（Cmlx C++/Metal 编译）；与其它组共享 `.build` 会串行/等待；正式计时前应完成构建并保持安静。
 
-## 8. 复现命令（本次屏幕实际使用的命令）
+## 8. 复跑预筛与异常检查
+
+先完成[模型校验与构建](../voices/README.md)。以下命令只用于复核旧预筛，直接调用 Swift 程序，不经过负载保护。在空闲设备上逐项执行。遇到负载异常即停。每次创建独立结果目录。
 
 ```bash
-cd /Users/henryzhuhr/project/atc-voice
-swift build -c release --product voice-bench-mlx
 BIN=.build/release/voice-bench-mlx
-VOICE=Vivian; IDS=Z1,E1,Z4,E4,C1,A3
+export MLX_TTS_MODEL_PATH="$PWD/.local/mlxswift/models/mlx-community_Qwen3-TTS-12Hz-0.6B-CustomVoice-8bit"
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+mkdir -p results/screen/mlx-swift
+OUT=$(mktemp -d results/screen/mlx-swift/replay.XXXXXXXX)
+IDS=Z1,E1,Z4,E4,C1,A3
+for voice in Vivian Ryan; do
+  "$BIN" --run-id "$voice-whole" --out "$OUT/$voice-whole" --phase screen \
+    --round 0 --attempt 1 --seed-group fixed --ids "$IDS" --timeout 180 --voice "$voice" || break
+done
+"$BIN" --run-id vivian-stream --out "$OUT/vivian-stream" --phase screen --round 0 \
+  --attempt 1 --seed-group fixed --ids Z1,E1 --stream --timeout 180 --voice Vivian
+```
 
-# 时间戳 run-id 自定；以下为本次实际 run-id
-$BIN --run-id 20261224T163912Z-vivian-whole --out results/screen/mlx-swift/20261224T163912Z-vivian-whole \
-  --phase screen --round 0 --attempt 1 --seed-group fixed --ids Z1,E1,Z4,E4,C1,A3 \
-  --timeout 180 --voice Vivian > .../stdout.json 2> .../run.log
+核对每个输出目录的 `sentences.csv`，整句各 6 条，流式 2 条。若要比较种子复现，分别对相同模式、声线和句子比较 WAV 摘要。
 
-$BIN --run-id 20261224T163931Z-vivian-stream --out results/screen/mlx-swift/20261224T163931Z-vivian-stream \
-  --phase screen --round 0 --attempt 1 --seed-group fixed --ids Z1,E1 --stream \
-  --timeout 180 --voice Vivian > .../stdout.json 2> .../run.log
-
-$BIN --run-id 20261224T163941Z-ryan-whole --out results/screen/mlx-swift/20261224T163941Z-ryan-whole \
-  --phase screen --round 0 --attempt 1 --seed-group fixed --ids Z1,E1,Z4,E4,C1,A3 \
-  --timeout 180 --voice Ryan > .../stdout.json 2> .../run.log
-
+```bash
 # 同进程 warmup + 多轮复用 + seed 复现
-$BIN --run-id pipeline-warmup-rounds --out results/screen/mlx-swift/checks/pipeline-warmup-rounds \
+$BIN --run-id pipeline-warmup-rounds --out "$OUT"/pipeline-warmup-rounds \
   --phase screen --attempt 1 --seed-group fixed --ids Z1 --warmup-ids Z2 --rounds 2 --timeout 180 --voice Vivian
 
 # 离线跨进程 seed replay
 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 \
-$BIN --run-id seed-repeat-offline-z1 --out results/screen/mlx-swift/checks/seed-repeat-offline-z1 \
+$BIN --run-id seed-repeat-offline-z1 --out "$OUT"/seed-repeat-offline-z1 \
   --phase check --round 3 --attempt 1 --seed-group fixed --ids Z1 --timeout 180 --voice Vivian
 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 \
-$BIN --run-id seed-repeat-stream-z1 --out results/screen/mlx-swift/checks/seed-repeat-stream-z1 \
+$BIN --run-id seed-repeat-stream-z1 --out "$OUT"/seed-repeat-stream-z1 \
   --phase check --round 3 --attempt 1 --seed-group fixed --ids Z1 --stream --timeout 180 --voice Vivian
 
-# 错误路径（详见结果 README §8）
-$BIN --run-id invalid-voice --out results/screen/mlx-swift/checks/invalid-voice --phase check --ids Z1 --voice Nobody --timeout 60
-$BIN --run-id unsupported-language --out results/screen/mlx-swift/checks/unsupported-language --phase check \
-  --corpus .tmp/agents/mlx-swift/corpus-invalid-lang.json --ids Z1 --voice Vivian --timeout 60
-$BIN --run-id missing-model --out results/screen/mlx-swift/checks/missing-model --phase check --ids Z1 \
-  --model-path .tmp/agents/mlx-swift/does-not-exist --timeout 60
+# 以下三条负例应报告无效声线、不支持的语言或模型路径缺失。逐条运行并检查错误。
+uv run python - "$OUT/invalid-lang.json" <<'PYTHON'
+import json, sys
+from pathlib import Path
+data = json.loads(Path("Resources/corpus.v1.json").read_bytes())
+next(row for row in data["entries"] if row["id"] == "Z1")["lang"] = "xx-XX"
+Path(sys.argv[1]).write_text(json.dumps(data, ensure_ascii=False))
+PYTHON
+$BIN --run-id invalid-voice --out "$OUT"/invalid-voice --phase check --ids Z1 --voice Nobody --timeout 60
+$BIN --run-id unsupported-language --out "$OUT"/unsupported-language --phase check \
+  --corpus "$OUT/invalid-lang.json" --ids Z1 --voice Vivian --timeout 60
+$BIN --run-id missing-model --out "$OUT"/missing-model --phase check --ids Z1 \
+  --model-path "$OUT/does-not-exist" --timeout 60
 
 # 预载（冷启动外部计时用）
-for i in 1 2 3; do /usr/bin/time -l $BIN --preload-only --out results/screen/mlx-swift/checks/preload-release-$i --attempt $i; done
+for i in 1 2 3; do /usr/bin/time -l $BIN --preload-only --out "$OUT"/preload-release-$i --attempt $i; done
 ```
-
-> 本次屏幕 run 目录内另有 `stdout.json`/`run.log`；复跑时请用新的 `--run-id/--out`，避免追加旧 CSV/覆盖同名音频。

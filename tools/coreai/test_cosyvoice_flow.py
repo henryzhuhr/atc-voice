@@ -1,6 +1,6 @@
 """Lightweight checks, no model checkpoint or Core AI inference required.
 
-Run from the repository root with .local/coreai/.venv/bin/python tools/coreai/test_cosyvoice_flow.py.
+Run from the repository root with uv run --extra coreai python tools/coreai/test_cosyvoice_flow.py.
 """
 
 import argparse

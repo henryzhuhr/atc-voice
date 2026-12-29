@@ -8,15 +8,12 @@ import json
 from pathlib import Path
 import re
 import shutil
-import sys
 
 import numpy as np
 from safetensors import safe_open
 from safetensors.numpy import save_file
 
-PINS = {
-    "kokoro": ("hexgrad/Kokoro-82M-v1.1-zh", "01e7505bd6a7a2ac4975463114c3a7650a9f7218", "kokoro-v1_1-zh.pth"),
-}
+LOCK = json.loads(Path(__file__).with_name("models.lock.json").read_bytes())
 ROOT = Path(".local/kokoro-voices/upstream")
 
 LOCAL = ROOT.parent
@@ -27,19 +24,6 @@ WEIGHTS = {"v10": "kokoro-v1_0.safetensors", "v11": "kokoro-v1_1-zh.safetensors"
 # Recorded from the verified v1.0 / v1.1-zh pair. Do not require a second
 # checkpoint just to compare the names and dimensions of the 548 tensors.
 LAYOUT = "c1f19b558fc08d9490a83637f3164dc1dccc305a63371a40a77f4535b5361ec9"
-VOCAB = """国航 东航 南航 海航 川航 跑道 可以 起飞 复飞 落地 进近 海压 保持 爬升 航向 右转 左转
-外等待 等待 地面风 每秒 联系 塔台 地面 滑行 高度 收到 前方 飞行 离场 下降 到达 塔台 机场
-风速 风向 标准 立即 脱离 左 右 中 至 米 千 每 秒 点 洞 幺 两 三 四 五 六 拐 八 九 零 一 二 七"""
-
-
-def valid(path, record):
-    if not path.is_file() or path.stat().st_size != record["size"]:
-        return False
-    if "lfs" in record:
-        with path.open("rb") as fp:
-            return hashlib.file_digest(fp, "sha256").hexdigest() == record["lfs"]["sha256"]
-    # Git blob identity for small metadata files.
-    return hashlib.sha1(f"blob {record['size']}\0".encode() + path.read_bytes()).hexdigest() == record["blobId"]
 
 
 def digest(path):
@@ -53,20 +37,6 @@ def link(source, target):
     if not source.exists():
         raise FileNotFoundError(source)
     target.symlink_to(source.resolve(), target_is_directory=source.is_dir())
-
-
-def zh_lexicon(dest, vocab):
-    sys.path.insert(0, str(LOCAL / "g2p"))
-    from misaki.zh import ZHG2P
-    g2p = ZHG2P(version="1.1")
-    words = set(VOCAB.split()) | set("".join(VOCAB.split()))
-    lexicon = {}
-    for word in sorted(words):
-        reading = g2p(word)[0].replace(" ", "")
-        if not reading or set(reading) - vocab.keys():
-            raise ValueError((word, reading))
-        lexicon[word] = reading
-    (dest / "lexicon-zh.txt").write_text("".join(f"{w} {r}\n" for w, r in lexicon.items()))
 
 
 def check(voice):
@@ -126,28 +96,27 @@ def convert(source, dest):
     print(f"Verified {len(weights)} tensors")
 
 
-def prepare(version, graph_only=False, partial=False, mlx_only=False):
-    root = LOCAL / version
+def prepare(version, graph_only=False, partial=False, mlx_only=False, *, output=None, inputs=None):
+    root = output or LOCAL / version
     if mlx_only and (graph_only or partial or version != "v11"):
         raise ValueError("Use --mlx-only on a complete v11 source")
     for sub in (["voices"] if mlx_only else ["voices", "kokoro_voices"]):
         (root / sub).mkdir(exist_ok=True, parents=True)
     new = version == "v11"
-    src = ROOT / "kokoro" if new else OLD
+    src = (inputs or ROOT / "kokoro") if new else OLD
     weights = root / WEIGHTS[version]
     if new:
         import torch
         torch.set_num_threads(2)
-        meta = json.loads((ROOT / "Kokoro-82M-v1.1-zh.json").read_bytes())
-        if meta["sha"] != PINS["kokoro"][1]:
-            raise ValueError("revision changed")
-        records = {e["rfilename"]: e for e in meta["siblings"]}
+        records = LOCK["kokoro"]["files"]
+
         def checked(name):
             p = src / name
-            if not valid(p, records[name]):
+            if p.stat().st_size != records[name]["size"] or digest(p) != records[name]["sha256"]:
                 raise ValueError(f"Unverified upstream asset {name}")
             return p
-        source = checked(PINS["kokoro"][2])
+
+        source = checked("kokoro-v1_1-zh.pth")
         checked("config.json")
         convert(source, weights)
         voice_files = sorted((src / "voices").glob("*.pt"))
@@ -173,16 +142,18 @@ def prepare(version, graph_only=False, partial=False, mlx_only=False):
     shutil.copyfile(src / "config.json", root / "config.json")
     (root / "kokoro_vocab.json").write_text(json.dumps(cfg["vocab"], ensure_ascii=False))
     english = root / "lexicon-us-en.txt"
-    if WORDS.joinpath("lexicon-us-en.txt").is_file():
+    if inputs is not None:
+        shutil.copyfile(inputs / "lexicon-us-en.txt", english)
+    elif WORDS.joinpath("lexicon-us-en.txt").is_file():
         shutil.copyfile(WORDS / "lexicon-us-en.txt", english)
     elif not english.is_file():
         raise FileNotFoundError("Provide the US English Kokoro lexicon at " + str(english))
     shutil.copyfile("tools/cpu/lexicon-supplement.txt", root / "lexicon-supplement.txt")
     if new:
-        zh_lexicon(root, cfg["vocab"])
+        shutil.copyfile(Path(__file__).with_name("lexicon-zh.txt"), root / "lexicon-zh.txt")
     else:
         shutil.copyfile(WORDS / "lexicon-zh.txt", root / "lexicon-zh.txt")
-    info = dict(version=version, source=str(source), revision=PINS["kokoro"][1] if new else "local-v1_0",
+    info = dict(version=version, source=str(source), revision=LOCK["kokoro"]["revision"] if new else "local-v1_0",
                 weights=digest(weights), original=digest(source), voices={},
                 resources={p.name: digest(p) for p in [root / "config.json", root / "kokoro_vocab.json",
                                                        *sorted(root.glob("lexicon*.txt"))]})
@@ -201,6 +172,9 @@ def prepare(version, graph_only=False, partial=False, mlx_only=False):
         if not mlx_only and len([r for r in info["resources"] if r.endswith("/main.hash")]) != 2:
             raise ValueError("Both native graphs must be present for sealing")
         (root / "assets.json").write_text(json.dumps(info, indent=2) + "\n")
+        if output is not None:
+            return
+        (RESULTS / "inputs").mkdir(parents=True, exist_ok=True)
         target = RESULTS / "inputs" / (version + ("-mlx.json" if mlx_only else ".json"))
         if target.exists() and digest(target) != digest(root / "assets.json"):
             raise FileExistsError(f"Refusing to replace an earlier manifest {target}")

@@ -10,7 +10,7 @@
   - `BackendCoreAI`（[CoreAIHardware.swift](../Backends/CoreAI/CoreAIHardware.swift)、[CoreAIModelRunner.swift](../Backends/CoreAI/CoreAIModelRunner.swift)）
   - `voice-bench-coreai`（[Backends/CoreAICLI/main.swift](../Backends/CoreAICLI/main.swift)）
   - `CoreAITests`（[Tests/CoreAITests/CoreAITests.swift](../Tests/CoreAITests/CoreAITests.swift)）
-- Python 转换环境：`.local/coreai/.venv`（`torch 2.16.0` + `coreai-core 1.0.0` + `coreai-torch 0.4.4` + `coreai-opt 0.6.0`）。
+- 历史 Python 转换环境使用的版本如下，复跑时用 `uv run --extra coreai python`（`torch 2.16.0` + `coreai-core 1.0.0` + `coreai-torch 0.4.4` + `coreai-opt 0.6.0`）。
 
 ## 2. 移植初期的本机验证
 
@@ -140,27 +140,51 @@
 
 ### 6.2 首轮多模型环境的历史复现
 
-> **当前本机只保留两套 MLX 权重。** 请按[本地工作台与试听](kokoro-voices.md#只用两套本地权重)操作。以下是首轮复现步骤，第一步会再次下载多套模型。运行现有工作台无需执行这些步骤。`.local/` 下的权重与导出图均不入 Git。
+**只用 Kokoro v1.1-zh 和 Qwen3-TTS 0.6B 时，请跳过本节。** 按[双模型流程](../tools/voices/README.md)下载、转换和校验即可。下面的命令用于研究历史版本，需另备磁盘空间，直接运行导出脚本不受 CLI 负载保护。建议在单独检出中逐项执行，避免覆盖旧图和参考特征。
+
+#### 准备源码与依赖
+
+从仓库根目录按[环境准备](../tools/voices/SETUP.md)完成初始化。CosyVoice 的 Python 源码和 Matcha-TTS 子模块需要单独获取。以下提交来自原实验设备的本地检出。目录已存在时先核对两个 HEAD，有改动时保留原目录并另建检出。
 
 ```bash
-# 1. 下载全部离线模型与 CosyVoice 权重
-.local/mlx/venv/bin/python tools/web-demo/download_models.py
-.local/coreai/.venv/bin/python tools/coreai/download_cosyvoice.py
-
-# 2. 预计算 CosyVoice 参考音特征并导出 Core AI (.aimodel)
-.local/coreai/.venv/bin/python tools/coreai/prep_cosyvoice_refs.py --version 2
-.local/coreai/.venv/bin/python tools/coreai/prep_cosyvoice_refs.py --version 3
-.local/coreai/.venv/bin/python tools/coreai/export_kokoro.py
-.local/coreai/.venv/bin/python tools/coreai/export_qwen3.py
-.local/coreai/.venv/bin/python tools/coreai/export_cosyvoice.py --version 2
-.local/coreai/.venv/bin/python tools/coreai/export_cosyvoice.py --version 3
-
-# 3. 编译、单测与启动本地工作台
-swift test
-swift build -c release --product voice-bench-coreai
-swift build -c release --product voice-demo
-.build/release/voice-demo --port 8765
+cv=.local/coreai/CosyVoice
+mkdir -p .local/coreai
+git clone --no-checkout https://github.com/FunAudioLLM/CosyVoice.git "$cv"
+git -C "$cv" checkout --detach 06becc8476ae40d1cb9afe8143e7311e650a301c
+git -C "$cv" submodule update --init -- third_party/Matcha-TTS
+git -C "$cv" rev-parse HEAD
+git -C "$cv/third_party/Matcha-TTS" rev-parse HEAD
+uv run --locked --extra coreai python tools/coreai/prep_cosyvoice_refs.py --help
+uv run --locked --extra coreai python tools/coreai/export_cosyvoice.py --help
 ```
+
+第二个 HEAD 应为 `dd9105b34bf2be2230f4aa1e4769fb586a3c824e`。两条帮助命令可检查脚本导入和源码路径，不加载权重。已在隔离环境核对帮助入口，尚未从空目录完成整套历史导出。
+
+#### 准备 CosyVoice 参考音
+
+[权重下载脚本](../tools/coreai/download_cosyvoice.py)只准备推理文件。默认的三条 WAV 需自行准备。可在[工作台](kokoro-voices.md#只用两套本地权重)使用 Kokoro 预设声线逐条合成干声，点击“下载 WAV”，按脚本中的文件名重命名并放入 `.local/coreai/cosyvoice_refs/`。两条中文分别使用男声和女声，英文使用男声。文件名和逐字文本以[参考音脚本的 REFS](../tools/coreai/prep_cosyvoice_refs.py) 为准。复跑时记录声线、模型版本和 WAV 摘要。重新合成的音频只能用于流程复核，无法据此还原历史波形。
+
+原参考音与测试句同文，禁止将这一组计入独立评测。正式实验另用[独立参考音流程](../tools/bench/README.md#复原权重与参考音)，提供授权录音或合成音、准确转写和独立输出目录。
+
+```bash
+uv run --extra coreai python tools/coreai/download_cosyvoice.py
+uv run --extra coreai python tools/coreai/prep_cosyvoice_refs.py --version 2
+uv run --extra coreai python tools/coreai/prep_cosyvoice_refs.py --version 3
+```
+
+在 `.local/coreai/cosyvoice2_refs/` 与 `.local/coreai/cosyvoice3_refs/` 逐声线检查 JSON 的 `wav_sha256`、`prompt_text` 和 `mel_len = 2 × token_len > 0`，并确认对应的 `.spk.bin`、`.tok.bin`、`.mel.bin` 非空。核对完成后再分别导出。
+
+```bash
+uv run --extra coreai python tools/coreai/export_cosyvoice.py --version 2
+uv run --extra coreai python tools/coreai/export_cosyvoice.py --version 3
+```
+
+#### 其他历史模型
+
+- **Qwen3-TTS** 使用[当前权重目录和分阶段导出命令](../tools/bench/README.md#复原权重与参考音)。旧工作台的批量下载脚本不包含这套权重。
+- **旧 Kokoro** 的 [export_kokoro.py](../tools/coreai/export_kokoro.py) 默认读取 `.local/demo-models/kokoro-82m-bf16`。只有需要复跑旧版时才准备该目录并执行 `uv run --extra coreai python tools/coreai/export_kokoro.py`。原命令 `uv run python tools/web-demo/download_models.py` 会额外下载多套无关模型，部分文件写入用户缓存。上游分支可能变化，旧流程不能保证逐字节复现。
+
+按[环境准备](../tools/voices/SETUP.md)构建和测试 Swift 程序。使用[基准入口](../tools/bench/README.md)显式指定历史模型与参考音目录。完成导出不会自动恢复旧版工作台的模型列表。
 
 ### 6.3 复测前需知道的限制
 

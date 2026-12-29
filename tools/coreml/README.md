@@ -8,10 +8,10 @@ Core ML / TTSKit 路线的复算与校验脚本（只读运行产物，不调用
 | `summarize_screen.py` | 从 `config-*.json`、`sentences.csv`、`summary-*.json`、`startup.json` 生成逐句/启动耗时 Markdown 摘要，供人工报告引用 |
 
 ```sh
-python3 tools/coreml/verify_manifest.py \
+uv run python tools/coreml/verify_manifest.py \
   --manifest results/screen/coreml/model-manifest-0.6b.json --check-hf
 
-python3 tools/coreml/summarize_screen.py \
+uv run python tools/coreml/summarize_screen.py \
   results/screen/coreml/coreml-0.6b-vivian-all-prescreen --out /tmp/screen.md
 ```
 

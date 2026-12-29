@@ -1,4 +1,4 @@
-"""Run .local/coreai/.venv/bin/python tools/coreai/test_kokoro_padding.py.
+"""Run uv run --extra coreai python tools/coreai/test_kokoro_padding.py.
 
 Only small synthetic tensors are used. No checkpoint, export or Core AI runtime.
 """
