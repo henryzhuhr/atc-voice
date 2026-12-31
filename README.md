@@ -6,7 +6,7 @@
 
 - 从仓库根目录运行 `uv sync --locked` 和 `uv run atc --help`。Python 环境由 uv 管理，原生构建和测试由 Swift Package Manager 管理。
 - [在新 Mac 上重建两套模型](tools/voices/README.md)从固定版本下载、转换并校验，无需复制旧机的模型目录。先核对[开发环境](tools/voices/SETUP.md)。
-- [本轮实测与当前进度](docs/benchmark-results.md#当前进度)区分两套现有模型的短测与首轮多模型成绩。GPU 连续两轮触发保护后，训练和推理已暂停。
+- [M1 Pro 冷启动复现](docs/benchmark-results.md#m1-pro-冷启动复现)单独记录新设备的环境与准入结果。[M5 历史短测](docs/benchmark-results.md#当前进度)保留两套模型的交付时间和 GPU 保护记录。
 - [Kokoro 双语音色](docs/kokoro-voices.md#插值与冻结训练的比较)优先复听保留原节奏的插值。三种冻结方案均完成 50 步，尚未验证真人适配。[本机试听](docs/kokoro-voices.md#只用两套本地权重)可直接比较预设、拟合及电台效果，无需加载模型。
 - [后续实验顺序](docs/benchmark.md#恢复后的实验顺序)说明何时继续、先补哪组数据，以及如何按[验收标准](docs/benchmark.md#指标口径与筛选目标)决定是否接入游戏。
 - [玩家复诵、语义判停与全双工打断](docs/readback.md)是后续研究提案。先评估按键通话，再比较话术规则、Smart Turn 和 Jev 对误切与抢话的影响。

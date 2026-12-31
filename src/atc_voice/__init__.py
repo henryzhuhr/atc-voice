@@ -41,6 +41,9 @@ def parser():
         cmd.add_argument("--device", choices=("cpu", "mps"), default="cpu")
     train.add_argument("--mode", choices=("acoustic", "shared", "delta"), default="acoustic")
     train.add_argument("--controls", required=True)
+    train.add_argument("--seed", type=int, help="Sampling seed validated by adapt.py")
+    train.add_argument("--seconds", type=int, choices=(10, 60, 300), help="Reference audio budget")
+    train.add_argument("--languages", choices=("ZE", "Z", "E"), help="Reference languages")
     train.add_argument("--steps", type=int, choices=range(50, 501, 50), default=50,
                        help="Cumulative training budget")
     train.add_argument("--resume", metavar="RUN")
@@ -64,9 +67,12 @@ def main(argv=None):
     def execute(*cmd):
         return subprocess.run(cmd, env=env).returncode
 
-    def guarded(*cmd):
+    def guarded(*cmd, strict=True):
         log = f"results/kokoro-voices/env/{stamp}_{args.task}.jsonl"
-        return execute(python, "tools/voices/guard.py", "--strict", "--out", log,
+        flags = ["--strict"] if strict else []
+        if not strict:
+            cmd = ("/usr/sbin/taskpolicy", "-b", "/usr/bin/nice", "-n", "15", *cmd)
+        return execute(python, "tools/voices/guard.py", *flags, "--out", log,
                        "--mib", "4096", "--seconds", "1800", *cmd)
 
     if args.task in ("doctor", "setup"):
@@ -82,14 +88,20 @@ def main(argv=None):
         return 0
     if args.task == "models":
         action = "models" if args.action == "download" else args.action
-        invoke = execute if action == "verify" else guarded
-        return invoke(python, "tools/voices/rebuild.py", action, "--model", args.model)
+        cmd = (python, "tools/voices/rebuild.py", action, "--model", args.model)
+        if args.action == "verify":
+            return execute(*cmd)
+        return guarded(*cmd, strict=args.action != "download")
     if args.task == "demo":
         return guarded(".build/release/voice-demo", "--host", "127.0.0.1", "--port", "8765")
     if args.task in ("controls", "train"):
         options = ["--device", args.device]
         if args.task == "train":
             options.extend(["--controls", args.controls, "--steps", str(args.steps)])
+            for key in ("seed", "seconds", "languages"):
+                value = getattr(args, key)
+                if value is not None:
+                    options.extend(["--" + key, str(value)])
             if args.resume:
                 options.extend(["--resume", args.resume])
             if args.check_replay:

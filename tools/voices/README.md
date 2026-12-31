@@ -18,10 +18,11 @@ uv run atc demo
 
 - `uv sync --locked` 准备 Python 环境，`setup` 检查系统并解析 Swift 依赖。`models download` 只获取两套指定模型与英文词典。按清单中的仓库、提交、文件长度和 SHA-256 校验。优先链接匹配的 Hugging Face 缓存，保留链接目标。下载中断可重跑，遇到同名异内容时先保留文件并检查差异。
 - `models convert` 离线处理。Kokoro 将 FP32 源权重的 548 个张量和 103 张声线表转为 safetensors，配上仓库内的中文及补充词典。校验后发布到 `.local/kokoro-voices/v11`，清理暂存的源文件，保留共享缓存。Qwen 使用上游 CustomVoice 8-bit 权重与语音编解码器，按固定规则生成文本分词器，不重复量化。目录在 `.local/mlxswift/models/`。
+- 两套模型转换时都会生成 Swift MLX 读取的 `snapshot.json`。`models verify` 要求其中的仓库和修订与清单一致。旧目录若只缺这个文件，先执行对应的 `models convert --model kokoro` 或 `models convert --model qwen`。已有版本冲突时保留原件并停止。
 - `models download`、`models convert`、`models verify` 和 `benchmark` 可分别加 `--model kokoro` 或 `--model qwen`。仅有一个模型时只测试对应配置。`uv run atc coreai` 可选，另导出 Kokoro 的两张掩码图到 `.local/kokoro-voices/v11-coreai`，增加磁盘占用，不影响默认 MLX 路径。
 - `build` 串行构建三个 Release 程序并检查 Metal 库。`benchmark` 用 Z1 和 E1 各跑一次，不预热，输出在 `results/kokoro-voices/bench/`，仅检查通路。`demo` 启动[本机工作台](http://127.0.0.1:8765)，用 Ctrl-C 退出。
 
-**验证范围**　已在原设备离线核对两套现有产物，在空目录通过本机缓存重建 Qwen 分词器和语料，并用小张量测试转换。冷下载两次都因 GPU 占用在启动前停止。从上游完整转换 Kokoro、Core AI 导出、重新编译和实机推理仍待低负载复核。
+**验证范围**　已在原设备离线核对两套现有产物，在空目录通过本机缓存重建 Qwen 分词器和语料，并用小张量测试转换。M1 Pro 已完成[双模型冷下载、断点续传、复用、转换与离线校验](../../docs/benchmark-results.md#m1-pro-冷启动复现)。Core AI 导出、重新编译和实机推理仍待低负载复核。
 
 ## 离线检查
 
@@ -33,7 +34,7 @@ uv run python tools/voices/guard.py --strict
 
 校验通过只证明文件与清单一致。离线测试覆盖模拟下载、损坏拒绝、转换、保护和优化器恢复。
 
-下载模型、转换、构建、试听、评测和训练入口均启用 [guard.py](guard.py) 的 `--strict`。接电并检查[负载条件](../../docs/kokoro-voices.md#暂停位置与下一步)。每次限时 30 分钟。保护器退出码 125 表示未获准启动，124 表示运行中停止。查看 `results/kokoro-voices/env/` 下对应日志。连续超限就暂停，勿循环重试。
+仅 `models download` 使用 [guard.py](guard.py) 的基础保护，后台低优先级运行，检查热状态、内存压力、磁盘和低电量，不要求 CPU、GPU 和系统负载空闲。转换、构建、试听、语料准备、评测、训练和 Core AI 导出继续启用 `--strict`。两种模式的进程树 RSS 和物理占用上限均为 4096 MiB。接电并检查[负载条件](../../docs/kokoro-voices.md#暂停位置与下一步)。每次限时 30 分钟。保护器退出码 125 表示未获准启动，124 表示运行中停止。查看 `results/kokoro-voices/env/` 下对应日志。连续超限就暂停，勿循环重试。
 
 ## 新建训练与续训
 
@@ -47,6 +48,8 @@ uv run atc train --run fit100 --controls base --resume fit50 --steps 100
 ```
 
 `corpus` 封存开发和留出语料，准备 12 条开发题及 1316 条拟合题的音素。已有输入冲突时停止。保留留出题直到正式选声。训练每 10 步保存一次，`--steps` 为累计目标步数。恢复需保留原运行目录、日志、对照和输入，校验设置和数据摘要。使用 MPS 时对照和训练均加 `--device mps`，另开一组名称。换机没有快照时从头建立对照。
+
+复核第二个合成目标时，先用 `uv run atc controls --run second --target zm_100` 建立独立对照。训练示例为 `uv run atc train --run second_delta_1931 --controls second --target zm_100 --mode delta --seed 1931 --steps 50`。每组分别使用 `20261227`、`1931`、`7149`，每次更换运行名。`--seconds 10|60|300` 指拟合参考音的目标秒数，`--languages ZE|Z|E` 分别选择双语、中文或英文。默认双语 10 秒。续训时保持模式、目标、设备、种子和参考设置一致，资源限制不变。
 
 ## 插值和原生重载
 

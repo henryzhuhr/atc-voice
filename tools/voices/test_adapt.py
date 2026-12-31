@@ -27,7 +27,8 @@ class TrainingTests(unittest.TestCase):
         self.rng = np.random.default_rng(3)
         self.table[:, :4] = self.rng.uniform(size=(510, 4))
 
-    def run_fit(self, label, steps, resume=None, replay=None, interrupt=None, mode="acoustic"):
+    def run_fit(self, label, steps, resume=None, replay=None, interrupt=None, mode="acoustic",
+                seed=20261227):
         out = self.runs / label
         out.mkdir()
         exp = object.__new__(adapt.Experiment)
@@ -56,8 +57,24 @@ class TrainingTests(unittest.TestCase):
         exp.net = fake_net
         with (patch.object(adapt, "RESULTS", self.root), patch.object(adapt, "resolve", resolve),
               contextlib.redirect_stdout(io.StringIO())):
-            exp.train(out, "baseline", mode, 10, "ZE", 20261227, steps, resume, replay)
+            exp.train(out, "baseline", mode, 10, "ZE", seed, steps, resume, replay)
         return out
+
+    def test_resume_all_modes_and_seeds(self):
+        for mode in ("acoustic", "shared", "delta"):
+            for seed in adapt.SEEDS:
+                with self.subTest(mode=mode, seed=seed):
+                    name = f"{mode}_{seed}"
+                    first = self.run_fit(name, 50, mode=mode, seed=seed)
+                    full = self.run_fit(name+"_full", 100, mode=mode, seed=seed)
+                    resumed = self.run_fit(name+"_resume", 100, first.name, full.name,
+                                           mode=mode, seed=seed)
+                    self.assertEqual((full / "training.jsonl").read_bytes(),
+                                     (resumed / "training.jsonl").read_bytes())
+                    with (np.load(full / "progress_100.npz") as a,
+                          np.load(resumed / "progress_100.npz") as b):
+                        for key in (*FIELDS, "best_vector"):
+                            np.testing.assert_array_equal(a[key], b[key])
 
     def test_exact_mid_epoch_resume_and_early_stop(self):
         full = self.run_fit("full", 200)

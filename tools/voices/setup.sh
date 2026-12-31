@@ -21,7 +21,8 @@ check_xcode() {
     xcodebuild -version || fail 'select full Xcode with the macOS 27 SDK'
     sdk=$(xcrun --sdk macosx --show-sdk-version)
     [[ ${sdk%%.*} -ge 27 ]] || fail "macOS SDK 27 or later required (found $sdk)"
-    xcrun --sdk macosx --find metal ||
+    # Xcode can resolve the launcher even when the compiler is absent.
+    xcrun --sdk macosx metal --version ||
         fail 'install the Metal Toolchain in Xcode Settings > Components'
     swift --version
 }

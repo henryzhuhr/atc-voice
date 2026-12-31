@@ -107,12 +107,20 @@ def tokenizer(folder):
         with tempfile.NamedTemporaryFile(dir=folder, delete=False) as tmp:
             tmp.write(canonical(tok))
         Path(tmp.name).rename(target)
-    # Swift records the source revision even outside an HF snapshots directory.
+
+
+def snapshot(folder, spec, *, create=False):
+    """Swift reads snapshot.json for local directories outside the HF cache."""
     manifest = folder / "snapshot.json"
     if not manifest.exists() and not manifest.is_symlink():
+        if not create:
+            raise ValueError(f"Missing {manifest}, run atc models convert")
         with tempfile.NamedTemporaryFile(dir=folder, delete=False) as tmp:
             tmp.write(canonical(dict(id=spec["repo"], sha=spec["revision"])))
         Path(tmp.name).rename(manifest)
+    record = json.loads(manifest.read_bytes())
+    if record.get("id") != spec["repo"] or record.get("sha") != spec["revision"]:
+        raise ValueError(f"Unexpected model snapshot: {manifest}")
 
 
 def verify_qwen(folder):
@@ -121,18 +129,14 @@ def verify_qwen(folder):
     token = json.loads((folder / "tokenizer.json").read_bytes())
     if hashlib.sha256(canonical(token)).hexdigest() != spec["tokenizer_canonical_sha256"]:
         raise ValueError("Qwen tokenizer mismatch")
-    snapshot = folder / "snapshot.json"
-    if snapshot.exists():
-        record = json.loads(snapshot.read_bytes())
-        if record["id"] != spec["repo"] or record["sha"] != spec["revision"]:
-            raise ValueError("Unexpected Qwen snapshot")
+    snapshot(folder, spec)
     index = json.loads((folder / "model.safetensors.index.json").read_bytes())
     if set(index["weight_map"].values()) != {"model.safetensors"}:
         raise ValueError("Unexpected Qwen shard layout")
     print("Qwen CustomVoice 8-bit: weights, codec and text tokenizer verified")
 
 
-def verify_kokoro(folder):
+def verify_kokoro(folder, *, converting=False):
     spec = LOCK["kokoro"]
     meta = json.loads((folder / "assets.json").read_bytes())
     if (meta["version"] != "v11" or meta["revision"] != spec["revision"] or
@@ -151,19 +155,20 @@ def verify_kokoro(folder):
         if (meta["voices"][name]["sha256"] != expected or
                 hashlib.sha256(table.tobytes()).hexdigest() != expected):
             raise ValueError(f"Kokoro table mismatch: {name}")
+    snapshot(folder, spec, create=converting)
     print("Kokoro v1.1-zh: weights, lexicons and 103 FP32 tables verified")
 
 
 def convert_kokoro():
     if KOKORO.exists():
-        verify_kokoro(KOKORO)
+        verify_kokoro(KOKORO, converting=True)
         return
     check_inputs("english", STAGING)
     check_inputs("kokoro", STAGING)
     with tempfile.TemporaryDirectory(dir=LOCAL) as work:
         out = Path(work) / "v11"
         prepare("v11", mlx_only=True, output=out, inputs=STAGING)
-        verify_kokoro(out)
+        verify_kokoro(out, converting=True)
         out.rename(KOKORO)
     # Only remove import files belonging to this run, never shared cache targets.
     for group in ("kokoro", "english"):
@@ -195,6 +200,7 @@ def main():
             elif args.action == "convert":
                 check_inputs("qwen", QWEN)
                 tokenizer(QWEN)
+                snapshot(QWEN, LOCK["qwen"], create=True)
                 verify_qwen(QWEN)
             else:
                 verify_qwen(QWEN)

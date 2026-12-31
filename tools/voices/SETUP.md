@@ -9,13 +9,14 @@
 ```bash
 uv sync --locked
 uv run atc --help
+uv run atc doctor
 uv run atc setup
 uv run atc test
 ```
 
 1. uv 根据 [.python-version](../../.python-version) 选择 Python 3.12，按 [uv.lock](../../uv.lock) 同步项目根目录的 `.venv`。无需激活环境或复制旧设备的解释器。脚本通过当前解释器启动子进程。锁文件过期时先核对 [pyproject.toml](../../pyproject.toml) 和分支版本。
 2. `setup` 先执行 `doctor`，再准备 [Package.swift](../../Package.swift) 声明的本地 argmax 依赖并通过 SwiftPM 解析 [Package.resolved](../../Package.resolved)。[setup.sh](setup.sh) 固定本地包的 Git 提交，已有检出版本不符或受跟踪文件有修改时拒绝覆盖。此步骤不获取模型权重。
-3. 单独检查工具链用 `uv run atc doctor`。若缺少开发组件，在 Xcode Settings 的 Locations 和 Components 下检查 Command Line Tools 和 Metal Toolchain。设备信息只用于诊断，重任务另有[负载保护](README.md#离线检查)。
+3. 单独检查工具链用 `uv run atc doctor`。它会实际运行 `xcrun --sdk macosx metal --version`。仅能找到启动器路径时仍可能缺少编译器。选好完整 Xcode 后，如提示缺少 Metal Toolchain，执行 `xcodebuild -downloadComponent MetalToolchain`，完成后重跑 `doctor`。设备信息只用于诊断，重任务另有[负载保护](README.md#离线检查)。
 4. `uv run atc test` 运行 Python 离线测试。Swift 原生测试用 `swift test -j 1`。直接运行 SwiftPM 不经过负载保护，请先确认设备空闲。构建工作台和评测程序用 `uv run atc build`，它在保护器下串行调用 SwiftPM，使用 Swift Build 生成 Release 产物，并检查 Metal 库的 MTLB 文件头。验证推理另见[模型重建流程](README.md)。
 
 ## 按需运行历史工具

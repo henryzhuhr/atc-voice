@@ -75,6 +75,24 @@ class RebuildTests(unittest.TestCase):
         self.run_curl.assert_not_called()
         self.assertEqual(self.path.resolve(), self.part.resolve())
 
+    def test_native_snapshot_requires_pinned_identity(self):
+        for group in ("kokoro", "qwen"):
+            folder = self.path.parent / group
+            folder.mkdir()
+            spec = r.LOCK[group]
+            with self.assertRaisesRegex(ValueError, "convert"):
+                r.snapshot(folder, spec)
+            r.snapshot(folder, spec, create=True)
+            manifest = folder / "snapshot.json"
+            self.assertEqual(json.loads(manifest.read_bytes()),
+                             dict(id=spec["repo"], sha=spec["revision"]))
+            r.snapshot(folder, spec)
+            r.snapshot(folder, spec, create=True)
+            manifest.write_text('{"id":"other","sha":"wrong"}')
+            with self.assertRaisesRegex(ValueError, "Unexpected"):
+                r.snapshot(folder, spec, create=True)
+            self.assertEqual(json.loads(manifest.read_bytes())["sha"], "wrong")
+
     def test_convert_small_tensors(self):
         import torch
         layer = {f"module.p{i}": torch.tensor([float(i)]) for i in range(548)}
